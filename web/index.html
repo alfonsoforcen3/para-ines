@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7efe9">
+  <title>Para Inés</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/gif-reader.js" defer></script>
+  <script src="/sender.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Para Inés<span aria-hidden="true">.</span></h1>
+      <p>Send a little something to her screen.</p>
+    </header>
+    <div class="layout">
+      <section class="preview" aria-labelledby="preview-label">
+        <h2 id="preview-label">Display preview</h2>
+        <div class="screen"><canvas id="preview" width="320" height="240" role="img" aria-label="Preview of your note or photo on Inés’s display"></canvas></div>
+        <div id="slides" class="file-row" hidden>
+          <button type="button" id="previous-photo" aria-label="Previous photo">←</button>
+          <span id="photo-number"></span>
+          <button type="button" id="next-photo" aria-label="Next photo">→</button>
+        </div>
+        <p id="delivery" role="status" aria-live="polite">Checking access…</p>
+        <p id="opened" role="status" aria-live="polite" hidden></p>
+        <p id="reaction" role="status" aria-live="polite" hidden></p>
+      </section>
+      <form id="sender" hidden>
+        <div class="file-row">
+          <label for="presets">Quick phrases</label>
+          <select id="presets"><option value="">Choose a phrase</option></select>
+        </div>
+        <label for="note">Note <span id="note-hint">(optional with a photo)</span></label>
+        <textarea id="note" maxlength="180" rows="3" placeholder="Hoy pensé en ti…" aria-describedby="note-hint"></textarea>
+        <div class="compose-actions">
+          <button type="button" id="save-preset">Save phrase</button>
+          <details><summary>Emoji</summary><div class="symbols" id="emojis"></div></details>
+          <details><summary>Sticker</summary>
+            <div class="symbols" id="stickers"></div>
+            <label for="sticker-file">Upload a sticker</label>
+            <input id="sticker-file" type="file" accept="image/*,.webp,.png,.heic,.heif">
+          </details>
+        </div>
+        <div id="sticker-selection" class="sticker-selection" hidden>
+          <img id="sticker-thumbnail" alt="">
+          <span id="sticker-status" role="status" aria-live="polite"></span>
+          <button type="button" id="remove-sticker">Remove sticker</button>
+        </div>
+        <label for="photo">Photos or GIF <span class="hint">(up to 3 photos or 1 GIF)</span></label>
+        <div class="file-row">
+          <input id="photo" type="file" accept="image/*,.heic,.heif" multiple>
+          <button type="button" id="remove" class="remove" hidden>Remove</button>
+        </div>
+        <div id="captions" hidden></div>
+        <label for="countdown">Countdown date <span class="hint">(optional)</span></label>
+        <input type="date" id="countdown" min="1970-01-02" max="2100-12-31">
+        <label class="chime"><input id="surprise" type="checkbox" checked> Hide this message in an envelope</label>
+        <label for="envelope-title">Envelope title <span class="hint">(optional)</span></label>
+        <input id="envelope-title" type="text" maxlength="44" placeholder="Para Inés">
+        <label class="chime"><input id="bedtime" type="checkbox"> Bedtime mode (10 pm–8 am local time)</label>
+        <label class="chime"><input id="chime" type="checkbox"> Play a short chime</label>
+        <label class="chime"><input id="important" type="checkbox"> Important message (blinking red)</label>
+        <button type="submit" id="send" disabled>Send to Inés <span aria-hidden="true">↗</span></button>
+        <p id="message" role="status" aria-live="polite"></p>
+        <div class="reunion-settings">
+          <label for="reunion-date">Lock screen countdown (next time we see each other)</label>
+          <div class="light-controls">
+            <input type="datetime-local" id="reunion-date" min="2025-01-01T00:00" max="2100-12-31T23:59">
+            <button type="button" id="save-reunion" disabled>Save</button>
+            <button type="button" id="clear-reunion" hidden>Clear</button>
+          </div>
+          <p class="hint">Shown with an animated hourglass on the “Para Inés” home screen and sealed envelopes, independent of messages.</p>
+          <p id="reunion-status" role="status" aria-live="polite"></p>
+        </div>
+        <div class="light-settings">
+          <label for="light-mode">Traffic light</label>
+          <div class="light-controls">
+            <select id="light-mode">
+              <option value="auto">Automatic</option>
+              <option value="off">Off</option>
+              <option value="amber">Amber</option>
+              <option value="green">Green</option>
+              <option value="red">Red</option>
+              <option value="blink">Blinking red</option>
+            </select>
+            <button type="button" id="save-light" disabled>Set light</button>
+          </div>
+          <p class="hint">In Automatic, lights stay off when there is nothing new, green means a new message and blinking red means an important one. Lights stay off from 10 pm to 8 am local time.</p>
+          <p id="light-status" role="status" aria-live="polite"></p>
+        </div>
+        <details class="firmware-settings">
+          <summary>Device software</summary>
+          <p id="firmware-status" role="status" aria-live="polite">Checking device…</p>
+          <label for="firmware-file">Firmware update</label>
+          <input type="file" id="firmware-file" accept=".bin">
+          <button type="button" id="upload-firmware" disabled>Install update over Wi-Fi</button>
+          <p id="firmware-message" role="status" aria-live="polite"></p>
+        </details>
+        <details class="timezone-settings">
+          <summary>Device time zone</summary>
+          <label for="timezone-mode">Time zone</label>
+          <select id="timezone-mode">
+            <option value="auto">Automatic · display location</option>
+            <option value="Asia/Dubai">Dubai</option>
+            <option value="Europe/Madrid">Spain · mainland and Balearic Islands</option>
+            <option value="Atlantic/Canary">Spain · Canary Islands</option>
+          </select>
+          <p class="hint">Automatic uses the display's internet connection. Spain adjusts for summer time.</p>
+          <p id="timezone-status" role="status" aria-live="polite"></p>
+        </details>
+      </form>
+    </div>
+  </main>
+</body>
+</html>

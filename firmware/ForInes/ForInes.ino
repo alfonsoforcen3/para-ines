@@ -1,0 +1,1621 @@
+#include <Arduino.h>
+#include <HTTPClient.h>
+#include <LittleFS.h>
+#include <LovyanGFX.hpp>
+#include <NetworkClientSecure.h>
+#include <Preferences.h>
+#include <WiFi.h>
+#include <Update.h>
+#include <esp_ota_ops.h>
+#include "RelayRoots.h"
+#include <esp_timer.h>
+#include <time.h>
+#include <sys/time.h>
+
+constexpr int Width = 320;
+constexpr int Height = 240;
+constexpr int BackButtonWidth = 42;
+constexpr int BackButtonHeight = 21;
+constexpr int BackButtonX = Width - BackButtonWidth - 4;
+constexpr int BackButtonY = Height - BackButtonHeight - 4;
+constexpr int FrameSize = 1 + Width * Height * 2;
+constexpr int SlideWidth = 280;
+constexpr int SlideHeight = 210;
+constexpr int SlideSize = SlideWidth * SlideHeight * 2;
+constexpr int OptionsSize = 5;
+constexpr int TitleWidth = 300;
+constexpr int TitleHeight = 44;
+constexpr int TitleSize = TitleWidth * TitleHeight * 2;
+constexpr int GifWidth = 160;
+constexpr int GifHeight = 120;
+constexpr int GifFrameSize = GifWidth * GifHeight * 2;
+constexpr uint8_t EnvelopeFlag = 1, AnimationFlag = 4, TitleFlag = 8, ImportantFlag = 16;
+constexpr int MaxFrameSize = FrameSize + OptionsSize + TitleSize + 2 * SlideSize;
+constexpr int Backlight = 21;
+constexpr int Speaker = 26;
+constexpr uint8_t LightRedPin = 23, LightGreenPin = 22, LightAmberPin = 27;
+#if defined(FOR_INES_TEST_GESTURES)
+constexpr char CurrentFile[] = "/qa-current.frame";
+constexpr char StagedFile[] = "/qa-staged.frame";
+#else
+constexpr char CurrentFile[] = "/current.frame";
+constexpr char StagedFile[] = "/staged.frame";
+#endif
+constexpr char GalleryFile[] = "/gallery.bin";
+constexpr char GalleryStagedFile[] = "/gallery.tmp";
+constexpr uint32_t GalleryMagic = 0x50494731; // "PIG1"
+constexpr uint32_t GalleryIntervalMs = 12000;
+constexpr int MaxGalleryBytes = 524288;
+constexpr uint32_t PollInterval = 5000;
+constexpr char FirmwareVersion[] = "para-ines/2026-12-17.1";
+constexpr uint32_t FirmwarePollInterval = 60000;
+
+class Display : public lgfx::LGFX_Device {
+  lgfx::Bus_SPI bus;
+  lgfx::Touch_XPT2046 touch;
+#if defined(FOR_INES_ILI9341)
+  lgfx::Panel_ILI9341 panel;
+#else
+  lgfx::Panel_ST7789 panel;
+#endif
+
+ public:
+  Display() {
+    auto spi = bus.config();
+    spi.spi_host = SPI2_HOST;
+    spi.spi_mode = 0;
+    spi.spi_3wire = false;
+    spi.freq_write = 24000000;
+    spi.freq_read = 2000000;
+    spi.pin_sclk = 14;
+    spi.pin_mosi = 13;
+    spi.pin_miso = 12;
+    spi.pin_dc = 2;
+    bus.config(spi);
+    panel.setBus(&bus);
+
+    auto lcd = panel.config();
+    lcd.pin_cs = 15;
+    lcd.pin_rst = -1;
+    lcd.memory_width = lcd.panel_width = 240;
+    lcd.memory_height = lcd.panel_height = 320;
+    lcd.readable = true;
+    lcd.dummy_read_pixel = 8;
+    lcd.invert = false;
+    panel.config(lcd);
+    auto input = touch.config();
+    input.x_min = 240;
+    input.x_max = 3800;
+    input.y_min = 3700;
+    input.y_max = 200;
+    input.pin_sclk = 25;
+    input.pin_mosi = 32;
+    input.pin_miso = 39;
+    input.pin_cs = 33;
+    input.pin_int = 36;
+    input.spi_host = SPI3_HOST;
+    input.freq = 1000000;
+    input.bus_shared = false;
+#if !defined(FOR_INES_ILI9341)
+    input.offset_rotation = 2;
+#endif
+    touch.config(input);
+    panel.setTouch(&touch);
+    setPanel(&panel);
+  }
+
+  void reportController() {
+    Serial.printf("TFT ID04=%08lx IDD3=%08lx STATUS=%08lx\n",
+                  static_cast<unsigned long>(panel.readCommand(0x04, 0, 4)),
+                  static_cast<unsigned long>(panel.readCommand(0xd3, 0, 4)),
+                  static_cast<unsigned long>(panel.readCommand(0x09, 0, 4)));
+  }
+};
+
+Display display;
+Preferences settings;
+String relay, deviceKey, currentEtag;
+String pendingOpened, pendingHeart, lastHeart;
+String lightMode = "auto";
+uint8_t options = 0;
+uint32_t targetDay = 0;
+int64_t reunionEpoch = 0;
+time_t lastCountdownSecond = -1;
+uint8_t hourglassFrame = 0;
+uint32_t nextHourglassTick = 0;
+uint16_t galleryCount = 0;
+uint16_t galleryIndex = 0;
+uint32_t nextGallerySlide = 0;
+uint64_t galleryFavs = 0;
+LGFX_Sprite hourglassSprite(&display);
+LGFX_Sprite countdownSprite(&display);
+int slide = 0, slideCount = 1;
+uint32_t nextAnimationFrame = 0;
+bool revealed = true, asleep = false, touchDown = false;
+bool viewingHome = false;
+bool viewingGallery = false;
+uint32_t lastInteraction = 0;
+bool lightUnread = false;
+int startX, startY, lastX, lastY;
+uint32_t wakeUntil = 0;
+long renderedDay = -1;
+bool filesystemReady = false;
+bool pendingAck = false;
+uint32_t nextPoll = 0;
+uint32_t retryWifiAt = 0;
+bool wifiEnabled = false;
+uint32_t nextFirmwarePoll = 0;
+String firmwareError;
+String rejectedFirmware;
+String siteAccess;
+String siteOrigin;
+bool screenOff = false;
+uint8_t greetingKind = 0, previousGreetingPeriod = 0;
+long greetingDay = -1, previousGreetingDay = -1;
+long morningDismissed = -1, nightDismissed = -1;
+String timeZone = "Asia/Dubai", timeZoneRule = "GST-4";
+String locationZone;
+uint32_t nextLocationPoll = 0;
+
+bool applyTimeZone(const String &name, const String &rule) {
+  if (name.isEmpty() || name.length() > 64 || rule.isEmpty() || rule.length() > 96) return false;
+  for (char c : name) {
+    if (!isalnum(static_cast<unsigned char>(c)) && c != '/' && c != '_' && c != '-' && c != '+') return false;
+  }
+  for (char c : rule) {
+    if (!isalnum(static_cast<unsigned char>(c)) && !strchr("_+-:,./", c)) return false;
+  }
+  if (name != timeZone || rule != timeZoneRule) {
+    if (!settings.putString("tzName", name) || !settings.putString("tzRule", rule)) return false;
+    timeZone = name;
+    timeZoneRule = rule;
+  }
+  setenv("TZ", timeZoneRule.c_str(), 1);
+  tzset();
+  return true;
+}
+
+int localHour() {
+  const time_t now = time(nullptr);
+  struct tm clock;
+  return now > 1700000000 && localtime_r(&now, &clock) ? clock.tm_hour : 12;
+}
+
+bool setLightMode(const String &mode) {
+  if (mode != "auto" && mode != "off" && mode != "amber" && mode != "green" &&
+      mode != "red" && mode != "blink") return false;
+  if (mode != lightMode) {
+    if (!settings.putString("lightMode", mode)) return false;
+    lightMode = mode;
+  }
+  return true;
+}
+
+void checkTrafficLight() {
+  Serial.printf("LIGHT CHECK mode=%s red=%d green=%d amber=%d\n", lightMode.c_str(),
+                digitalRead(LightRedPin), digitalRead(LightGreenPin), digitalRead(LightAmberPin));
+}
+
+void confirmFirmware() {
+  if (!filesystemReady || display.width() != Width || display.height() != Height ||
+      millis() < 30000) return;
+  esp_ota_img_states_t state;
+  if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+      state == ESP_OTA_IMG_PENDING_VERIFY &&
+      esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+    settings.remove("updateTry");
+    Serial.println("UPDATE boot confirmed");
+  }
+}
+
+void updateTrafficLight() {
+  const time_t now = time(nullptr);
+  const int hour = localHour();
+  const char *state = "off";
+  if (now > 1700000000 && hour >= 8 && hour < 22) {
+    if (lightMode == "auto") {
+      state = lightUnread ? ((options & ImportantFlag) ? "blink" : "green") : "off";
+    } else if (lightMode == "amber" || lightMode == "green" || lightMode == "red" || lightMode == "blink") {
+      state = lightMode.c_str();
+    }
+  }
+
+  static char previousState[6] = "";
+  static uint32_t stateStarted = 0;
+  const uint32_t tick = millis();
+  const bool changed = strcmp(state, previousState) != 0;
+  if (changed) {
+    strcpy(previousState, state);
+    stateStarted = tick;
+  }
+  const bool amber = strcmp(state, "amber") == 0;
+  const bool green = strcmp(state, "green") == 0;
+  const bool red = strcmp(state, "red") == 0 ||
+    (strcmp(state, "blink") == 0 && (tick - stateStarted) % 1000 < 500);
+  digitalWrite(LightRedPin, red ? HIGH : LOW);
+  digitalWrite(LightGreenPin, green ? HIGH : LOW);
+  digitalWrite(LightAmberPin, amber ? HIGH : LOW);
+  if (changed) {
+    Serial.printf("LIGHT STATE %s red=%d green=%d amber=%d\n", state,
+                  digitalRead(LightRedPin), digitalRead(LightGreenPin), digitalRead(LightAmberPin));
+  }
+}
+
+void markLightRead() {
+  if (!lightUnread) return;
+  lightUnread = false;
+  if (!(options & EnvelopeFlag)) settings.putString("lightRead", currentEtag);
+}
+
+bool validEtag(const String &etag) {
+  if (etag.length() < 3 || etag.length() > 100 || etag[0] != '"' ||
+      etag[etag.length() - 1] != '"') return false;
+  for (size_t i = 1; i < etag.length() - 1; ++i) {
+    const char c = etag[i];
+    if (c < 33 || c > 126 || c == '"' || c == '\\') return false;
+  }
+  return true;
+}
+
+void drawScreenOffButton() {
+  display.fillRoundRect(4, BackButtonY, 42, BackButtonHeight, 5, 0x2104);
+  display.setTextColor(0xffff);
+  display.setTextDatum(middle_center);
+  display.setTextSize(1.0f, 1.0f);
+  display.setFont(&fonts::Font0);
+  display.drawString("Apagar", 25, BackButtonY + BackButtonHeight / 2);
+}
+
+long localDay(time_t now = time(nullptr));
+bool paintSlide(const char *reason);
+void landingScreen(const char *detail, bool showTitle, bool envelope = false);
+
+bool hasActiveReunion() {
+  const time_t now = time(nullptr);
+  return reunionEpoch > 0 && now > 1700000000 && static_cast<int64_t>(now) < reunionEpoch + 43200;
+}
+
+bool isLockScreenVisible() {
+  return !asleep && !greetingKind && (viewingHome || viewingGallery || !revealed || currentEtag.isEmpty());
+}
+
+bool isGalleryActive() {
+  return galleryCount > 0 && !asleep && !greetingKind && viewingGallery;
+}
+
+int reunionPillY() {
+  if (isGalleryActive()) return 208;
+  if (!revealed && !viewingHome && !currentEtag.isEmpty()) return 176;
+  return 128;
+}
+
+void loadGalleryIndex() {
+  galleryCount = 0;
+  if (!filesystemReady || !LittleFS.exists(GalleryFile)) return;
+  auto file = LittleFS.open(GalleryFile, "r");
+  if (!file || file.size() < 16) return;
+  uint32_t magic = 0;
+  uint16_t count = 0, reserved = 0;
+  if (file.read(reinterpret_cast<uint8_t *>(&magic), 4) != 4 ||
+      file.read(reinterpret_cast<uint8_t *>(&count), 2) != 2 ||
+      file.read(reinterpret_cast<uint8_t *>(&reserved), 2) != 2) return;
+  if (magic != GalleryMagic || count == 0 || count > 200 ||
+      file.size() < static_cast<size_t>(8 + count * 8)) return;
+  galleryCount = count;
+  if (galleryIndex >= galleryCount) galleryIndex = 0;
+  Serial.printf("GALLERY loaded %u photos\n", galleryCount);
+}
+
+void drawHourglass(int x, int y, uint8_t phase) {
+  if (!hourglassSprite.getBuffer()) {
+    hourglassSprite.setColorDepth(16);
+    if (!hourglassSprite.createSprite(18, 18)) return;
+  }
+  constexpr uint16_t Bg = 0x18c3;
+  constexpr uint16_t Cap = 0xd6ba;
+  constexpr uint16_t Glass = 0x9c93;
+  constexpr uint16_t Sand = 0xfdc4;
+  hourglassSprite.fillScreen(Bg);
+
+  if (phase <= 4) {
+    // Tiny upright draining sand watch (5 phases)
+    const int topLevel = 4 - phase;
+    if (topLevel > 0) {
+      const int ty = 8 - topLevel;
+      const int hw = topLevel;
+      hourglassSprite.fillTriangle(9 - hw, ty, 9 + hw, ty, 9, 8, Sand);
+    }
+    if (phase < 4) {
+      for (int sy = 9; sy <= 14; sy += 2) hourglassSprite.drawPixel(9, sy, Sand);
+    }
+    if (phase > 0) {
+      const int by = 14 - phase;
+      const int hw = phase;
+      hourglassSprite.fillTriangle(9 - hw, 14, 9 + hw, 14, 9, by, Sand);
+    }
+    hourglassSprite.drawLine(5, 3, 13, 14, Glass);
+    hourglassSprite.drawLine(13, 3, 5, 14, Glass);
+    hourglassSprite.fillRect(4, 2, 11, 1, Cap);
+    hourglassSprite.fillRect(4, 15, 11, 1, Cap);
+  } else {
+    // Flipping 180 degrees clockwise (phases 5, 6, 7 -> 45, 90, 135 deg)
+    const float angle = (phase - 4) * (PI / 4.0f);
+    const float c = cosf(angle), s = sinf(angle);
+    auto rx = [c, s](float px, float py) { return static_cast<int>(roundf(9.0f + px * c - py * s)); };
+    auto ry = [c, s](float px, float py) { return static_cast<int>(roundf(9.0f + px * s + py * c)); };
+    hourglassSprite.fillTriangle(
+      rx(-3, 5), ry(-3, 5),
+      rx(3, 5), ry(3, 5),
+      rx(0, 1), ry(0, 1), Sand);
+    hourglassSprite.drawLine(rx(-4, -6), ry(-4, -6), rx(4, 5), ry(4, 5), Glass);
+    hourglassSprite.drawLine(rx(4, -6), ry(4, -6), rx(-4, 5), ry(-4, 5), Glass);
+    hourglassSprite.drawLine(rx(-5, -6), ry(-5, -6), rx(5, -6), ry(5, -6), Cap);
+    hourglassSprite.drawLine(rx(-5, 6), ry(-5, 6), rx(5, 6), ry(5, 6), Cap);
+  }
+  hourglassSprite.pushSprite(x, y);
+}
+
+void drawReunionTime() {
+  if (!hasActiveReunion()) return;
+  if (!countdownSprite.getBuffer()) {
+    countdownSprite.setColorDepth(16);
+    if (!countdownSprite.createSprite(144, 18)) return;
+  }
+  const time_t now = time(nullptr);
+  lastCountdownSecond = now;
+  const int64_t remaining = reunionEpoch - static_cast<int64_t>(now);
+  char label[32];
+  if (remaining > 0) {
+    const long d = remaining / 86400;
+    const long h = (remaining % 86400) / 3600;
+    const long m = (remaining % 3600) / 60;
+    const long s = remaining % 60;
+    if (d > 0) snprintf(label, sizeof(label), "%ldd %02ldh %02ldm %02lds", d, h, m, s);
+    else if (h > 0) snprintf(label, sizeof(label), "%ldh %02ldm %02lds", h, m, s);
+    else snprintf(label, sizeof(label), "%ldm %02lds", m, s);
+  } else {
+    snprintf(label, sizeof(label), "Nos vemos hoy!");
+  }
+  countdownSprite.fillScreen(0x18c3);
+  countdownSprite.setTextColor(0xef34);
+  countdownSprite.setTextDatum(middle_center);
+  countdownSprite.setFont(&fonts::Font2);
+  countdownSprite.drawString(label, 72, 9);
+  countdownSprite.pushSprite(86, reunionPillY() + 4);
+}
+
+void drawTurkishFlag(int x, int y) {
+  constexpr uint16_t Red = 0xe042;
+  constexpr uint16_t White = 0xffff;
+  display.fillRoundRect(x, y, 21, 14, 2, Red);
+  // White crescent
+  display.fillCircle(x + 8, y + 7, 4, White);
+  display.fillCircle(x + 9, y + 7, 3, Red);
+  // Miniature 5-point star
+  const int sx = x + 15, sy = y + 7;
+  display.drawPixel(sx, sy - 2, White);
+  display.drawFastHLine(sx - 1, sy - 1, 3, White);
+  display.drawFastHLine(sx - 2, sy, 5, White);
+  display.drawFastHLine(sx - 1, sy + 1, 3, White);
+  display.drawPixel(sx - 1, sy + 2, White);
+  display.drawPixel(sx + 1, sy + 2, White);
+}
+
+void drawReunionBanner() {
+  if (!hasActiveReunion()) return;
+  const int py = reunionPillY();
+  if (!isGalleryActive()) {
+    display.setTextColor(0xb535);
+    display.setTextDatum(middle_center);
+    display.setTextSize(1.0f, 1.0f);
+    display.setFont(&fonts::Font0);
+    display.drawString("Nos vemos en", Width / 2, py - 10);
+  }
+  display.fillRoundRect(59, py, 202, 26, 8, 0x18c3);
+  display.drawRoundRect(59, py, 202, 26, 8, 0x5269);
+  drawHourglass(65, py + 4, hourglassFrame);
+  drawReunionTime();
+  drawTurkishFlag(234, py + 6);
+  nextHourglassTick = millis() + (hourglassFrame < 4 ? 420 : hourglassFrame == 4 ? 350 : 160);
+}
+
+void drawBackButton() {
+  display.fillRoundRect(BackButtonX, BackButtonY, BackButtonWidth, BackButtonHeight, 5, 0x2104);
+  display.setTextColor(0xffff);
+  display.setTextDatum(middle_center);
+  display.setTextSize(1.0f, 1.0f);
+  display.setFont(&fonts::Font0);
+  display.drawString("Volver", BackButtonX + BackButtonWidth / 2, BackButtonY + BackButtonHeight / 2);
+}
+
+void drawYellowHeart(int cx, int cy) {
+  constexpr uint16_t Yellow = 0xffc4;
+  constexpr uint16_t Gloss = 0xfff8;
+  display.fillCircle(cx - 5, cy - 3, 6, Yellow);
+  display.fillCircle(cx + 5, cy - 3, 6, Yellow);
+  display.fillTriangle(cx - 11, cy - 1, cx + 11, cy - 1, cx, cy + 11, Yellow);
+  display.fillCircle(cx - 6, cy - 5, 2, Gloss);
+}
+
+void drawHomeButtons() {
+  constexpr int BtnY = 194, BtnH = 34, BtnW = 92;
+  const int xs[3] = {10, 114, 218};
+  const char *labels[3] = {"Apagar", "Fotos", "Mensajes"};
+  const bool enabled[3] = {true, galleryCount > 0, !currentEtag.isEmpty()};
+  display.setTextDatum(middle_center);
+  display.setTextSize(1.0f, 1.0f);
+  display.setFont(&fonts::Font2);
+  for (int i = 0; i < 3; ++i) {
+    display.fillRoundRect(xs[i], BtnY, BtnW, BtnH, 9, enabled[i] ? 0x2104 : 0x18c3);
+    display.drawRoundRect(xs[i], BtnY, BtnW, BtnH, 9, enabled[i] ? 0x8a52 : 0x4208);
+    display.setTextColor(enabled[i] ? 0xff75 : 0x738e);
+    display.drawString(labels[i], xs[i] + BtnW / 2, BtnY + BtnH / 2);
+  }
+}
+
+void drawGalleryHeart() {
+  const bool fav = galleryIndex < 64 && ((galleryFavs >> galleryIndex) & 1ULL);
+  display.fillRoundRect(284, 6, 30, 28, 8, fav ? 0x590b : 0x2104);
+  display.drawRoundRect(284, 6, 30, 28, 8, fav ? 0xf24d : 0x5269);
+  const uint16_t color = fav ? 0xf24d : 0xd6ba;
+  const int cx = 299, cy = 19;
+  display.fillCircle(cx - 3, cy - 2, 4, color);
+  display.fillCircle(cx + 3, cy - 2, 4, color);
+  display.fillTriangle(cx - 7, cy - 1, cx + 7, cy - 1, cx, cy + 7, color);
+}
+
+void drawGalleryArrows() {
+  if (galleryCount < 2) return;
+  constexpr uint16_t Bg = 0x2104;
+  constexpr uint16_t Border = 0x5269;
+  constexpr uint16_t Arrow = 0xff75;
+  // Left arrow (previous)
+  display.fillRoundRect(4, 104, 24, 32, 7, Bg);
+  display.drawRoundRect(4, 104, 24, 32, 7, Border);
+  display.drawLine(18, 113, 12, 120, Arrow);
+  display.drawLine(19, 113, 13, 120, Arrow);
+  display.drawLine(12, 120, 18, 127, Arrow);
+  display.drawLine(13, 120, 19, 127, Arrow);
+  // Right arrow (next)
+  display.fillRoundRect(292, 104, 24, 32, 7, Bg);
+  display.drawRoundRect(292, 104, 24, 32, 7, Border);
+  display.drawLine(302, 113, 308, 120, Arrow);
+  display.drawLine(301, 113, 307, 120, Arrow);
+  display.drawLine(308, 120, 302, 127, Arrow);
+  display.drawLine(307, 120, 301, 127, Arrow);
+}
+
+bool drawGalleryPhoto(uint16_t index) {
+  if (!galleryCount || index >= galleryCount) return false;
+  auto file = LittleFS.open(GalleryFile, "r");
+  if (!file || !file.seek(8 + static_cast<size_t>(index) * 8)) return false;
+  uint32_t offset = 0, size = 0;
+  if (file.read(reinterpret_cast<uint8_t *>(&offset), 4) != 4 ||
+      file.read(reinterpret_cast<uint8_t *>(&size), 4) != 4) return false;
+  if (size < 128 || size > 32768 || offset + size > file.size()) return false;
+  uint8_t *buf = static_cast<uint8_t *>(malloc(size));
+  if (!buf) return false;
+  const bool ok = file.seek(offset) && file.read(buf, size) == size;
+  file.close();
+  if (!ok) {
+    free(buf);
+    return false;
+  }
+  renderedDay = localDay();
+  display.drawJpg(buf, size, 0, 0);
+  free(buf);
+  if (hasActiveReunion()) drawReunionBanner();
+  drawGalleryArrows();
+  drawGalleryHeart();
+  drawScreenOffButton();
+  drawBackButton();
+  nextGallerySlide = millis() + GalleryIntervalMs;
+  Serial.printf("GALLERY photo %u/%u fav=%d\n", index + 1, galleryCount,
+                galleryIndex < 64 ? static_cast<int>((galleryFavs >> galleryIndex) & 1ULL) : 0);
+  return true;
+}
+
+void updateGallery() {
+  if (!isGalleryActive() || galleryCount < 2 || touchDown) return;
+  if (static_cast<int32_t>(millis() - nextGallerySlide) < 0) return;
+  galleryIndex = (galleryIndex + 1) % galleryCount;
+  if (!drawGalleryPhoto(galleryIndex)) nextGallerySlide = millis() + 3000;
+}
+
+void updateHourglass() {
+  if (!isLockScreenVisible() || !hasActiveReunion()) return;
+  const time_t now = time(nullptr);
+  if (now > 1700000000 && now != lastCountdownSecond) {
+    if (static_cast<int64_t>(now) >= reunionEpoch + 43200) {
+      if (!currentEtag.isEmpty()) paintSlide("reunion-ended");
+      else landingScreen("Esperando tu mensaje", true);
+      return;
+    }
+    drawReunionTime();
+  }
+  if (static_cast<int32_t>(millis() - nextHourglassTick) < 0) return;
+  hourglassFrame = (hourglassFrame + 1) % 8;
+  drawHourglass(65, reunionPillY() + 4, hourglassFrame);
+  nextHourglassTick = millis() + (hourglassFrame < 4 ? 420 : hourglassFrame == 4 ? 350 : 160);
+}
+
+void landingScreen(const char *detail, bool showTitle, bool envelope) {
+  renderedDay = localDay();
+  const bool showReunion = hasActiveReunion();
+  display.fillScreen(0x1082);
+  display.setTextColor(0xff75);
+  display.setTextDatum(middle_center);
+  display.setTextSize(1.0f, 1.0f);
+  if (envelope) {
+    const int envY = showReunion ? 34 : 45;
+    display.drawRoundRect(132, envY, 56, 36, 4, 0xff75);
+    display.drawLine(133, envY + 1, 160, envY + 20, 0xff75);
+    display.drawLine(187, envY + 1, 160, envY + 20, 0xff75);
+    if (showTitle) {
+      display.setFont(&fonts::lgfxJapanMinchoP_28);
+      display.drawString("Para Inés", Width / 2, showReunion ? 100 : 108);
+    }
+    display.setFont(&fonts::FreeSans9pt7b);
+    display.drawString(detail, Width / 2, showReunion ? 140 : 146);
+    if (showReunion) drawReunionBanner();
+    drawScreenOffButton();
+  } else {
+    if (showTitle) {
+      display.setFont(&fonts::lgfxJapanMinchoP_28);
+      const int tw = display.textWidth("Para Inés");
+      const int titleY = showReunion ? 62 : 96;
+      const int tx = (Width - 28) / 2;
+      display.drawString("Para Inés", tx, titleY);
+      drawYellowHeart(tx + tw / 2 + 16, titleY - 1);
+    }
+    if (showReunion) {
+      drawReunionBanner();
+    } else if (detail && detail[0]) {
+      display.setFont(&fonts::FreeSans9pt7b);
+      display.drawString(detail, Width / 2, 136);
+    }
+    drawHomeButtons();
+  }
+}
+
+bool setReunionEpoch(int64_t epoch) {
+  if (epoch < 0 || (epoch > 0 && (epoch < 1700000000 || epoch > 4133980800LL))) return false;
+  if (epoch != reunionEpoch) {
+    if (!settings.putLong64("reunionAt", epoch)) return false;
+    reunionEpoch = epoch;
+    lastCountdownSecond = -1;
+    if (isLockScreenVisible()) {
+      if (!currentEtag.isEmpty()) paintSlide("reunion");
+      else landingScreen("Esperando tu mensaje", true);
+    }
+  }
+  return true;
+}
+
+void drawGreeting() {
+  const bool morning = greetingKind == 1;
+  const uint16_t background = morning ? 0xff5b : 0x1082;
+  const uint16_t foreground = morning ? 0x790c : 0xff75;
+  display.fillScreen(background);
+  display.fillCircle(Width / 2, 51, 16, morning ? 0xfdc4 : 0xff9b);
+  if (morning) {
+    for (int i = 0; i < 8; ++i) {
+      const float angle = i * PI / 4;
+      display.drawLine(160 + 22 * cos(angle), 51 + 22 * sin(angle),
+                       160 + 28 * cos(angle), 51 + 28 * sin(angle), 0xfdc4);
+    }
+  } else {
+    display.fillCircle(168, 45, 15, background);
+    for (int x : {76, 105, 213, 244}) display.fillCircle(x, x % 23 + 35, 2, foreground);
+  }
+  display.setTextColor(foreground);
+  display.setTextDatum(middle_center);
+  display.setFont(&fonts::lgfxJapanMinchoP_28);
+  display.drawString(morning ? "Buenos días" : "Buenas noches", Width / 2, 108);
+  display.drawString(morning ? "Pani" : "Pilupina", Width / 2, 146);
+  display.setFont(&fonts::Font2);
+  display.drawString("Toca para continuar", Width / 2, 188);
+  drawScreenOffButton();
+  Serial.printf("GREETING %s day=%ld\n", morning ? "morning" : "night", greetingDay);
+}
+
+void playChime() {
+  const unsigned frequencies[] = {523, 659, 784};
+  for (unsigned frequency : frequencies) {
+    const unsigned halfPeriod = 500000 / frequency;
+    const int64_t start = esp_timer_get_time();
+    while (esp_timer_get_time() - start < 115000) {
+      dacWrite(Speaker, 138);
+      delayMicroseconds(halfPeriod);
+      dacWrite(Speaker, 118);
+      delayMicroseconds(halfPeriod);
+    }
+    dacWrite(Speaker, 128);
+    delay(25);
+  }
+  dacWrite(Speaker, 128);
+  Serial.println("CHIME DAC26");
+}
+
+bool validFrameSize(int size) {
+  return size == FrameSize || (size >= FrameSize + OptionsSize && size <= MaxFrameSize);
+}
+
+bool readFrameOptions(File &file, size_t offset, int size, uint8_t *meta) {
+  if (size == FrameSize) return true;
+  if (!file.seek(offset + FrameSize) || file.read(meta, OptionsSize) != OptionsSize) return false;
+  const uint8_t flags = meta[0];
+  if (flags > 31 || ((flags & TitleFlag) && !(flags & EnvelopeFlag))) return false;
+  const int remaining = size - FrameSize - OptionsSize - ((flags & TitleFlag) ? TitleSize : 0);
+  if (flags & AnimationFlag) {
+    return remaining >= GifFrameSize && remaining <= 5 * GifFrameSize && remaining % GifFrameSize == 0;
+  }
+  return remaining >= 0 && remaining <= 2 * SlideSize && remaining % SlideSize == 0;
+}
+
+bool paintEnvelopeTitle() {
+  auto file = LittleFS.open(CurrentFile, "r");
+  if (!file || !file.seek(currentEtag.length() + 1 + FrameSize + OptionsSize)) return false;
+  const int titleY = hasActiveReunion() ? 80 : 86;
+  uint8_t bytes[TitleWidth * 2];
+  lgfx::rgb565_t row[TitleWidth];
+  display.startWrite();
+  for (int y = 0; y < TitleHeight; y++) {
+    if (file.read(bytes, sizeof(bytes)) != sizeof(bytes)) {
+      display.endWrite();
+      return false;
+    }
+    for (int x = 0; x < TitleWidth; x++) row[x] = (uint16_t(bytes[x * 2]) << 8) | bytes[x * 2 + 1];
+    display.pushImage(10, titleY + y, TitleWidth, 1, row);
+  }
+  display.endWrite();
+  return true;
+}
+
+long localDay(time_t now) {
+  if (now <= 1700000000) return -1;
+  struct tm local, utc;
+  if (!localtime_r(&now, &local) || !gmtime_r(&now, &utc)) return -1;
+  long day = now / 86400;
+  if (local.tm_year > utc.tm_year ||
+      (local.tm_year == utc.tm_year && local.tm_yday > utc.tm_yday)) ++day;
+  if (local.tm_year < utc.tm_year ||
+      (local.tm_year == utc.tm_year && local.tm_yday < utc.tm_yday)) --day;
+  return day;
+}
+
+void drawControls() {
+  if (targetDay && renderedDay >= 0) {
+    char label[32];
+    const long days = static_cast<long>(targetDay) - renderedDay;
+    if (days > 1) snprintf(label, sizeof(label), "Faltan %ld dias", days);
+    else snprintf(label, sizeof(label), "%s", days == 1 ? "Falta 1 dia" : days == 0 ? "Es hoy" : "Ya paso");
+    display.fillRoundRect(12, 12, 123, 28, 8, 0x2104);
+    display.setTextColor(0xffff);
+    display.setTextDatum(middle_center);
+    display.setFont(&fonts::Font2);
+    display.drawString(label, 73, 26);
+  }
+  display.fillRoundRect(260, 10, 48, 42, 12, 0x590b);
+  const bool sent = lastHeart == currentEtag;
+  const uint16_t heart = sent || pendingHeart == currentEtag ? 0xf24d : 0xff5d;
+  display.fillCircle(279, 26, 6, heart);
+  display.fillCircle(289, 26, 6, heart);
+  display.fillTriangle(273, 28, 295, 28, 284, 40, heart);
+
+  if (slideCount > 1 && !(options & AnimationFlag)) {
+    display.fillRoundRect(142, 12, 36, 23, 7, 0x2104);
+    display.setTextColor(0xffff);
+    display.setTextDatum(middle_center);
+    display.setFont(&fonts::Font2);
+    display.drawString(String(slide + 1) + "/" + String(slideCount), 160, 24);
+  }
+  display.fillRoundRect(BackButtonX, BackButtonY, BackButtonWidth, BackButtonHeight, 5, 0x2104);
+  display.setTextColor(0xffff);
+  display.setTextDatum(middle_center);
+  display.setFont(&fonts::Font0);
+  display.drawString("Volver", BackButtonX + BackButtonWidth / 2, BackButtonY + BackButtonHeight / 2);
+  drawScreenOffButton();
+}
+
+bool paintSlide(const char *reason) {
+  renderedDay = localDay();
+  if (greetingKind) {
+    drawGreeting();
+    return true;
+  }
+  if (viewingGallery && galleryCount > 0) {
+    drawGalleryPhoto(galleryIndex);
+    return true;
+  }
+  if (viewingHome) {
+    landingScreen("", true);
+    Serial.printf("HOME %s\n", currentEtag.c_str());
+    return true;
+  }
+  if (!revealed) {
+    landingScreen("Toca para abrir", !(options & TitleFlag), true);
+    if ((options & TitleFlag) && !paintEnvelopeTitle()) return false;
+    Serial.printf("ENVELOPE %s\n", currentEtag.c_str());
+    return true;
+  }
+
+  auto file = LittleFS.open(CurrentFile, "r");
+  const bool extra = slide > 0;
+  const bool animated = options & AnimationFlag;
+  const int sourceWidth = extra ? (animated ? GifWidth : SlideWidth) : Width;
+  const int sourceHeight = extra ? (animated ? GifHeight : SlideHeight) : Height;
+  const size_t offset = extra ? FrameSize + OptionsSize + ((options & TitleFlag) ? TitleSize : 0) +
+      (slide - 1) * sourceWidth * sourceHeight * 2 : 1;
+  if (!file || !file.seek(currentEtag.length() + 1 + offset)) return false;
+
+  constexpr int CheckX[] = {5, 105, 245, 314};
+  constexpr int CheckY[] = {7, 81, 163, 233};
+  uint16_t expected[4] = {};
+  lgfx::rgb565_t row[Width];
+  uint8_t bytes[Width * 2];
+  uint32_t frameHash = 2166136261u;
+  int lastSourceY = -1;
+#if defined(FOR_INES_TEST_GESTURES)
+  const bool verify = true;
+#else
+  const bool verify = strcmp(reason, "gif") != 0;
+#endif
+
+  display.startWrite();
+  for (int y = 0; y < Height; ++y) {
+    const int sourceY = y * sourceHeight / Height;
+    if (sourceY != lastSourceY) {
+      if (file.read(bytes, sourceWidth * 2) != sourceWidth * 2) {
+        display.endWrite();
+        return false;
+      }
+      if (verify) {
+        for (int i = 0; i < sourceWidth * 2; i++) frameHash = (frameHash ^ bytes[i]) * 16777619u;
+      }
+      lastSourceY = sourceY;
+    }
+    for (int x = 0; x < Width; ++x) {
+      const int ix = x * sourceWidth / Width * 2;
+      row[x] = (uint16_t(bytes[ix]) << 8) | bytes[ix + 1];
+    }
+    for (size_t i = 0; i < 4; ++i) {
+      if (CheckY[i] == y) expected[i] = row[CheckX[i]].raw;
+    }
+    display.pushImage(0, y, Width, 1, row);
+  }
+  display.endWrite();
+
+  if (verify) {
+    unsigned matching = 0;
+    for (size_t i = 0; i < 4; ++i) {
+      if (display.readPixel(CheckX[i], CheckY[i]) == expected[i]) ++matching;
+    }
+    Serial.printf("FRAME %s FNV1A=%08lx LCD=%u/4 %s slide=%d/%d day=%ld\n", currentEtag.c_str(),
+                  static_cast<unsigned long>(frameHash), matching, reason, slide + 1, slideCount, renderedDay);
+  }
+  drawControls();
+  if (animated) nextAnimationFrame = millis() + 450;
+  if (verify && targetDay && renderedDay >= 0) {
+    Serial.printf("COUNTDOWN %ld days\n", static_cast<long>(targetDay) - renderedDay);
+  }
+  return true;
+}
+
+bool drawSavedFrame(bool chime) {
+  auto file = LittleFS.open(CurrentFile, "r");
+  const String etag = file.readStringUntil('\n');
+  const int size = file.size() - file.position();
+  if (!validEtag(etag) || !validFrameSize(size)) return false;
+
+  const auto bodyOffset = file.position();
+  const int chimeFlag = file.read();
+  if (chimeFlag != 0 && chimeFlag != 1) return false;
+  uint8_t meta[OptionsSize] = {};
+  if (!readFrameOptions(file, bodyOffset, size, meta)) return false;
+  file.close();
+  options = meta[0];
+  targetDay = (uint32_t(meta[1]) << 24) | (uint32_t(meta[2]) << 16) |
+    (uint32_t(meta[3]) << 8) | meta[4];
+  const int imageBytes = size - FrameSize - OptionsSize - ((options & TitleFlag) ? TitleSize : 0);
+  slideCount = size == FrameSize ? 1 : 1 + imageBytes / ((options & AnimationFlag) ? GifFrameSize : SlideSize);
+  const bool changed = etag != currentEtag;
+  if (changed) {
+    slide = 0;
+    viewingHome = false;
+    viewingGallery = false;
+    lastInteraction = millis();
+  }
+  currentEtag = etag;
+  const bool savedOpen = (options & 1) && settings.getString("revealed") == etag;
+  revealed = !(options & 1) || savedOpen;
+  if (!paintSlide(chime ? "live" : "restored")) return false;
+  lightUnread = !savedOpen &&
+    ((options & EnvelopeFlag) || settings.getString("lightRead", "") != etag);
+  if (changed && savedOpen) pendingOpened = etag;
+  updateScreenTime();
+  if (chime && chimeFlag == 1 && !asleep) playChime();
+  return true;
+}
+
+void updateScreenTime() {
+  const time_t now = time(nullptr);
+  struct tm clock;
+  const bool clockReady = now > 1700000000 && localtime_r(&now, &clock);
+  const int hour = clockReady ? clock.tm_hour : 12;
+  const int minuteOfDay = hour * 60 + (clockReady ? clock.tm_min : 0);
+  const long day = clockReady ? localDay(now) : -1;
+  constexpr int MorningStart = 5 * 60 + 30;
+  uint8_t period = 0;
+  long periodDay = day;
+  if (day >= 0) {
+    if (minuteOfDay >= MorningStart && hour < 11) period = 1;
+    else if (hour >= 21 || minuteOfDay < MorningStart) {
+      period = 2;
+      if (minuteOfDay < MorningStart) periodDay--;
+    }
+  }
+  if (period != previousGreetingPeriod || periodDay != previousGreetingDay) {
+    if (period) screenOff = false;
+    previousGreetingPeriod = period;
+    previousGreetingDay = periodDay;
+  }
+  const uint8_t nextGreeting = period &&
+    (period == 1 ? morningDismissed : nightDismissed) != periodDay ? period : 0;
+  const bool greetingChanged = greetingKind != nextGreeting || greetingDay != periodDay;
+  greetingKind = nextGreeting;
+  greetingDay = periodDay;
+  const bool wakeOverride = wakeUntil && static_cast<int32_t>(wakeUntil - millis()) > 0;
+  if (!wakeOverride) wakeUntil = 0;
+  const bool sleep = screenOff ||
+    ((options & 2) && (hour >= 22 || hour < 8) && !wakeOverride && !greetingKind);
+  if (sleep != asleep) {
+    asleep = sleep;
+    digitalWrite(Backlight, asleep ? LOW : HIGH);
+    Serial.println(asleep ? "BACKLIGHT off" : "BACKLIGHT on");
+  }
+  if (greetingChanged) {
+    if (greetingKind) drawGreeting();
+    else if (!currentEtag.isEmpty()) paintSlide("greeting-ended");
+    else landingScreen("Esperando tu mensaje", true);
+  }
+  if (!asleep && !greetingKind && renderedDay != localDay()) {
+    if ((targetDay || reunionEpoch > 0) && !currentEtag.isEmpty()) paintSlide("countdown");
+    else if (reunionEpoch > 0 && currentEtag.isEmpty()) landingScreen("Esperando tu mensaje", true);
+  }
+}
+
+void updateIdleHome() {
+  if (viewingHome || viewingGallery || !revealed || asleep || touchDown || greetingKind || currentEtag.isEmpty() ||
+      static_cast<uint32_t>(millis() - lastInteraction) < 300000) return;
+  markLightRead();
+  viewingHome = true;
+  paintSlide("idle-home");
+}
+
+void handleGesture(int x, int y, int dx, int dy) {
+  lastInteraction = millis();
+  if (asleep) {
+    screenOff = false;
+    wakeUntil = millis() + 60000;
+    updateScreenTime();
+    Serial.println("SCREEN wake-only");
+    return;
+  }
+  const bool onHomeMenu = !greetingKind && !viewingGallery && (viewingHome || currentEtag.isEmpty());
+  if (!onHomeMenu && abs(dx) <= 25 && abs(dy) <= 25 && x >= 0 && x <= 51 && y >= BackButtonY - 5) {
+    screenOff = true;
+    updateScreenTime();
+    Serial.println("SCREEN manual-off");
+    return;
+  }
+  if (greetingKind) {
+    if (abs(dx) > 25 || abs(dy) > 25) return;
+    if (greetingKind == 1) {
+      morningDismissed = greetingDay;
+      settings.putLong("morningRead", greetingDay);
+    } else {
+      nightDismissed = greetingDay;
+      settings.putLong("nightRead", greetingDay);
+    }
+    Serial.println("GREETING dismissed");
+    updateScreenTime();
+    return;
+  }
+  if (abs(dx) > 45 && abs(dx) > 2 * abs(dy)) {
+    if (isGalleryActive() && galleryCount > 1) {
+      galleryIndex = (galleryIndex + (dx < 0 ? 1 : galleryCount - 1)) % galleryCount;
+      drawGalleryPhoto(galleryIndex);
+      return;
+    }
+    if (revealed && !viewingHome && !viewingGallery && slideCount > 1 && !(options & AnimationFlag)) {
+      slide = (slide + (dx < 0 ? 1 : slideCount - 1)) % slideCount;
+      paintSlide("swipe");
+    }
+    return;
+  }
+  if (abs(dx) > 25 || abs(dy) > 25) return;
+  if (viewingGallery) {
+    if (x >= BackButtonX - 5 && x < Width && y >= BackButtonY - 5 && y < Height) {
+      viewingGallery = false;
+      viewingHome = true;
+      if (!currentEtag.isEmpty()) paintSlide("gallery-back");
+      else landingScreen("", true);
+    } else if (x >= 268 && y <= 50 && galleryIndex < 64) {
+      galleryFavs ^= (1ULL << galleryIndex);
+      settings.putULong64("galFavs", galleryFavs);
+      drawGalleryHeart();
+      Serial.printf("GALLERY fav %u=%d\n", galleryIndex + 1,
+                    static_cast<int>((galleryFavs >> galleryIndex) & 1ULL));
+    } else if (galleryCount > 1 && y >= 76 && y <= 164 && x <= 40) {
+      galleryIndex = (galleryIndex + galleryCount - 1) % galleryCount;
+      drawGalleryPhoto(galleryIndex);
+    } else if (galleryCount > 1 && y >= 76 && y <= 164 && x >= 280) {
+      galleryIndex = (galleryIndex + 1) % galleryCount;
+      drawGalleryPhoto(galleryIndex);
+    }
+    return;
+  }
+  if (onHomeMenu) {
+    if (y >= 184) {
+      if (x <= 108) {
+        screenOff = true;
+        updateScreenTime();
+        Serial.println("SCREEN manual-off");
+      } else if (x <= 211) {
+        if (galleryCount > 0) {
+          viewingGallery = true;
+          drawGalleryPhoto(galleryIndex);
+        }
+      } else if (!currentEtag.isEmpty()) {
+        viewingHome = false;
+        viewingGallery = false;
+        if (!paintSlide("reopen")) viewingHome = true;
+      }
+    }
+    return;
+  }
+  if (currentEtag.isEmpty()) return;
+  if (!revealed) {
+    revealed = true;
+    if (!paintSlide("reveal")) {
+      revealed = false;
+      return;
+    }
+    settings.putString("revealed", currentEtag);
+    markLightRead();
+    pendingOpened = currentEtag;
+    Serial.println("QUEUED OPENED " + pendingOpened);
+  } else if (x >= BackButtonX - 5 && x < Width && y >= BackButtonY - 5 && y < Height) {
+    markLightRead();
+    viewingHome = true;
+    paintSlide("back");
+  } else if (x >= 252 && y <= 62 && lastHeart != currentEtag && pendingHeart != currentEtag) {
+    markLightRead();
+    pendingHeart = currentEtag;
+    settings.putString("heart", pendingHeart);
+    drawControls();
+    Serial.println("QUEUED HEART " + pendingHeart);
+  }
+}
+
+void readTouch() {
+  uint16_t x, y;
+  if (display.getTouch(&x, &y)) {
+    if (!touchDown) {
+      startX = x;
+      startY = y;
+      touchDown = true;
+      lastInteraction = millis();
+    }
+    lastX = x;
+    lastY = y;
+  } else if (touchDown) {
+    touchDown = false;
+    handleGesture(startX, startY, lastX - startX, lastY - startY);
+  }
+}
+
+void finishHeart(String etag, bool accepted) {
+  if (pendingHeart != etag || etag.isEmpty()) return;
+  if (accepted) {
+    lastHeart = etag;
+    settings.putString("lastheart", etag);
+  }
+  pendingHeart = "";
+  settings.remove("heart");
+  if (currentEtag == etag && revealed && !viewingHome) drawControls();
+}
+
+void locateTimeZone() {
+  nextLocationPoll = millis() + 300000;
+  NetworkClientSecure client;
+  client.setCACert(RelayRoots);
+  HTTPClient http;
+  http.setConnectTimeout(3000);
+  http.setTimeout(4000);
+  if (!http.begin(client, "https://ipwho.is/?fields=success,timezone.id")) return;
+  if (http.GET() != 200 || http.getSize() > 512) return;
+  String body = http.getString();
+  if (body.length() > 512) return;
+  body.replace(" ", ""); body.replace("\n", ""); body.replace("\r", ""); body.replace("\t", "");
+  if (body.indexOf("\"success\":true") < 0) return;
+  const int start = body.indexOf("\"id\":\"");
+  if (start < 0) return;
+  const int end = body.indexOf('"', start + 6);
+  if (end < 0) return;
+  const String zone = body.substring(start + 6, end);
+  if (zone.isEmpty() || zone.length() > 64) return;
+  for (char c : zone) {
+    if (!isalnum(static_cast<unsigned char>(c)) && !strchr("/_+-", c)) return;
+  }
+  if (zone != locationZone) {
+    locationZone = zone;
+    settings.putString("geoZone", zone);
+  }
+  nextLocationPoll = millis() + 86400000;
+  Serial.println("LOCATION TIMEZONE " + locationZone);
+}
+
+bool connectRequest(HTTPClient &http, NetworkClientSecure &client, const char *path) {
+  client.setCACert(RelayRoots);
+  http.setConnectTimeout(4000);
+  http.setTimeout(7000);
+  if (!http.begin(client, relay + path)) return false;
+  http.addHeader("Authorization", "Bearer " + deviceKey);
+  if (!siteAccess.isEmpty() && relay == siteOrigin) {
+    http.addHeader("OAI-Sites-Authorization", "Bearer " + siteAccess);
+  }
+  return true;
+}
+
+int postReceipt(const char *path, const String &etag) {
+  NetworkClientSecure client;
+  HTTPClient http;
+  if (!connectRequest(http, client, path)) return -1;
+  http.addHeader("Content-Type", "application/json");
+  const String tag = etag.substring(1, etag.length() - 1);
+  const int result = http.POST("{\"etag\":\"\\\"" + tag + "\\\"\"}");
+  return result;
+}
+
+bool receiptFinished(int result) {
+  return (result >= 200 && result < 300) || result == 409;
+}
+
+void reportDevice() {
+  NetworkClientSecure client;
+  HTTPClient http;
+  if (!connectRequest(http, client, "/api/device")) return;
+  http.addHeader("Content-Type", "application/json");
+  const int result = http.POST(String("{\"version\":\"") + FirmwareVersion +
+    "\",\"transport\":\"wifi\",\"timezone\":\"" + timeZone +
+    "\",\"error\":\"" + firmwareError + "\"}");
+  if (result == 204) confirmFirmware();
+}
+
+void pollFirmware() {
+  NetworkClientSecure client;
+  HTTPClient http;
+  if (!connectRequest(http, client, "/api/firmware")) return;
+  const char *headers[] = {"X-Firmware-Version", "X-Firmware-SHA256"};
+  http.collectHeaders(headers, 2);
+  http.addHeader("If-None-Match", String("\"") + FirmwareVersion + "\"");
+  const int result = http.GET();
+  if (result == 204 || result == 304) return;
+  const String version = http.header("X-Firmware-Version");
+  const String sha256 = http.header("X-Firmware-SHA256");
+  const int size = http.getSize();
+  if (result != 200 || !version.startsWith("para-ines/") || version.length() > 64 ||
+      sha256.length() != 64 || size < 65536 || size > 0x180000) {
+    firmwareError = "Invalid update response";
+    return;
+  }
+  if (version == FirmwareVersion) return;
+  if (version == rejectedFirmware) return;
+  if (!Update.begin(size) || !Update.setSHA256(sha256.c_str())) {
+    Update.abort();
+    firmwareError = "Cannot prepare update";
+    return;
+  }
+  landingScreen("Actualizando...", true);
+  Serial.println("UPDATE downloading " + version);
+  const size_t received = Update.writeStream(*http.getStreamPtr());
+  if (received != static_cast<size_t>(size) || Update.hasError()) {
+    Update.abort();
+    firmwareError = "Download or checksum failed";
+    paintSlide("update-failed");
+    Serial.println("UPDATE failed");
+    return;
+  }
+  if (!settings.putString("updateTry", version) || !Update.end()) {
+    Update.abort();
+    settings.remove("updateTry");
+    firmwareError = "Cannot verify or activate update";
+    paintSlide("update-failed");
+    return;
+  }
+  Serial.println("UPDATE installed " + version);
+  http.end();
+  delay(250);
+  ESP.restart();
+}
+
+bool commitFrame(const String &etag, int received) {
+  bool valid = validFrameSize(received);
+  if (valid) {
+    auto candidate = LittleFS.open(StagedFile, "r");
+    if (!candidate || !candidate.seek(etag.length() + 1)) {
+      valid = false;
+    } else {
+      const int flag = candidate.read();
+      valid = flag == 0 || flag == 1;
+      uint8_t meta[OptionsSize] = {};
+      if (valid) valid = readFrameOptions(candidate, etag.length() + 1, received, meta);
+    }
+  }
+  if (!valid || !LittleFS.rename(StagedFile, CurrentFile)) {
+    LittleFS.remove(StagedFile);
+    Serial.println("FRAME staging failed");
+    return false;
+  }
+  return drawSavedFrame(etag != currentEtag);
+}
+
+void pollFrame() {
+  NetworkClientSecure client;
+  HTTPClient http;
+  if (!connectRequest(http, client, "/api/frame")) return;
+  if (!locationZone.isEmpty()) http.addHeader("X-Device-Timezone", locationZone);
+  const char *headers[] = {"ETag", "X-Light-Mode", "X-Timezone", "X-Timezone-Rule", "X-Reunion-At"};
+  http.collectHeaders(headers, 5);
+  if (!currentEtag.isEmpty()) http.addHeader("If-None-Match", currentEtag);
+
+  const int result = http.GET();
+  if (result == 200 || result == 204 || result == 304) {
+    setLightMode(http.header("X-Light-Mode"));
+    applyTimeZone(http.header("X-Timezone"), http.header("X-Timezone-Rule"));
+    const String reunionHeader = http.header("X-Reunion-At");
+    if (!reunionHeader.isEmpty()) {
+      char *end = nullptr;
+      const long long parsed = strtoll(reunionHeader.c_str(), &end, 10);
+      if (end && *end == '\0') setReunionEpoch(static_cast<int64_t>(parsed));
+    }
+    updateScreenTime();
+  }
+  if (result == 204 || result == 304) return;
+  if (result != 200 || !validFrameSize(http.getSize())) {
+    Serial.printf("GET HTTP %d, length %d\n", result, http.getSize());
+    return;
+  }
+  const String etag = http.header("ETag");
+  if (!validEtag(etag)) return;
+
+  auto staging = LittleFS.open(StagedFile, "w");
+  if (!staging || staging.print(etag + "\n") != etag.length() + 1) return;
+  const int received = http.writeToStream(&staging);
+  staging.close();
+  http.end();
+  pendingAck = commitFrame(etag, received);
+}
+
+void receiveUsbFrame(const String &line) {
+  const int delimiter = line.indexOf(' ', 6);
+  if (delimiter < 0) return;
+  const String etag = line.substring(6, delimiter);
+  if (!filesystemReady || !validEtag(etag)) return;
+  const int lengthDelimiter = line.indexOf(' ', delimiter + 1);
+  const String checksum = lengthDelimiter < 0 ? line.substring(delimiter + 1)
+    : line.substring(delimiter + 1, lengthDelimiter);
+  const int size = lengthDelimiter < 0 ? FrameSize : line.substring(lengthDelimiter + 1).toInt();
+  if (checksum.length() != 8 || !validFrameSize(size)) return;
+  char *end = nullptr;
+  const uint32_t expectedHash = strtoul(checksum.c_str(), &end, 16);
+  if (end != checksum.c_str() + 8) return;
+  auto staging = LittleFS.open(StagedFile, "w");
+  if (!staging || staging.print(etag + "\n") != etag.length() + 1) return;
+  Serial.println("SEND " + etag);
+
+  uint8_t buffer[512];
+  int received = 0;
+  uint32_t hash = 2166136261u;
+  while (received < size) {
+    const size_t count = min(sizeof(buffer), static_cast<size_t>(size - received));
+    if (Serial.readBytes(buffer, count) != count || staging.write(buffer, count) != count) {
+      break;
+    }
+    for (size_t i = 0; i < count; ++i) hash = (hash ^ buffer[i]) * 16777619u;
+    received += count;
+    if (received < size && received % 2048 == 0) Serial.println("NEXT");
+  }
+  staging.close();
+  if (received != size || hash != expectedHash) {
+    LittleFS.remove(StagedFile);
+    Serial.println("RETRY");
+    return;
+  }
+  if (commitFrame(etag, received)) {
+    pendingAck = false;
+    Serial.println("PANEL " + etag);
+  } else {
+    Serial.println("RETRY");
+  }
+}
+
+void joinNetwork(const String &ssid, const String &password) {
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(ssid.c_str(), password.c_str());
+  wifiEnabled = true;
+  retryWifiAt = millis() + 30000;
+  nextPoll = 0;
+}
+
+void receiveUsbGallery(const String &line) {
+  const int delimiter = line.indexOf(' ', 8);
+  if (delimiter < 0 || !filesystemReady) return;
+  const int size = line.substring(8, delimiter).toInt();
+  const String checksum = line.substring(delimiter + 1);
+  if (size < 16 || size > MaxGalleryBytes || checksum.length() != 8) return;
+  char *end = nullptr;
+  const uint32_t expectedHash = strtoul(checksum.c_str(), &end, 16);
+  if (end != checksum.c_str() + 8) return;
+  LittleFS.remove(GalleryStagedFile);
+  LittleFS.remove(GalleryFile);
+  galleryCount = 0;
+  auto staging = LittleFS.open(GalleryStagedFile, "w");
+  if (!staging) {
+    Serial.println("RETRY");
+    return;
+  }
+  Serial.println("SEND GALLERY");
+  uint8_t buffer[512];
+  int received = 0;
+  uint32_t hash = 2166136261u;
+  while (received < size) {
+    const size_t count = min(sizeof(buffer), static_cast<size_t>(size - received));
+    if (Serial.readBytes(buffer, count) != count || staging.write(buffer, count) != count) break;
+    for (size_t i = 0; i < count; ++i) hash = (hash ^ buffer[i]) * 16777619u;
+    received += count;
+    if (received < size && received % 2048 == 0) Serial.println("NEXT");
+  }
+  staging.close();
+  if (received != size || hash != expectedHash || !LittleFS.rename(GalleryStagedFile, GalleryFile)) {
+    LittleFS.remove(GalleryStagedFile);
+    Serial.println("RETRY");
+    return;
+  }
+  galleryIndex = 0;
+  loadGalleryIndex();
+  if (isGalleryActive()) drawGalleryPhoto(galleryIndex);
+  Serial.printf("GALLERY OK %u\n", galleryCount);
+}
+
+void readProvisioning() {
+  if (!Serial.available()) return;
+  const String command = Serial.readStringUntil('\n');
+  if (command.startsWith("TIMEZONE ")) {
+    const int delimiter = command.indexOf(' ', 9);
+    if (delimiter > 9 && applyTimeZone(command.substring(9, delimiter), command.substring(delimiter + 1))) {
+      updateScreenTime();
+      Serial.println("TIMEZONE saved " + timeZone);
+    }
+    return;
+  }
+  if (command == "SITE ACCESS") {
+    const String token = Serial.readStringUntil('\n');
+    const String origin = Serial.readStringUntil('\n');
+    if (token.length() < 32 || token.length() > 256 || !origin.startsWith("https://") ||
+        !origin.endsWith(".chatgpt.site")) {
+      Serial.println("SITE ACCESS invalid");
+      return;
+    }
+    settings.putString("siteAccess", token);
+    settings.putString("siteOrigin", origin);
+    siteAccess = settings.getString("siteAccess");
+    siteOrigin = settings.getString("siteOrigin");
+    Serial.println(siteAccess == token && siteOrigin == origin ?
+      "SITE ACCESS saved" : "SITE ACCESS storage error");
+    return;
+  }
+  if (command == "DEVICE INFO") {
+    Serial.printf("DEVICE INFO wifi_saved=%d wifi_connected=%d ota_slot=%s storage=%u/%u\n",
+      !settings.getString("ssid", "").isEmpty(), WiFi.status() == WL_CONNECTED,
+      esp_ota_get_running_partition()->label,
+      static_cast<unsigned>(LittleFS.usedBytes()), static_cast<unsigned>(LittleFS.totalBytes()));
+    return;
+  }
+  if (command == "RELAY") {
+    const String url = Serial.readStringUntil('\n');
+    const String key = Serial.readStringUntil('\n');
+    if (!url.startsWith("https://") || url.endsWith("/") || url.length() > 180 ||
+        key.length() < 32 || key.length() > 100) {
+      Serial.println("RELAY invalid");
+      return;
+    }
+    settings.putString("relay", url);
+    settings.putString("key", key);
+    relay = settings.getString("relay");
+    deviceKey = settings.getString("key");
+    Serial.println(relay == url && deviceKey == key ? "RELAY saved" : "RELAY storage error");
+    return;
+  }
+  if (command == "GALLERY CLEAR") {
+    LittleFS.remove(GalleryFile);
+    galleryCount = 0;
+    viewingGallery = false;
+    if (isLockScreenVisible()) {
+      if (!currentEtag.isEmpty()) paintSlide("gallery-cleared");
+      else landingScreen("", true);
+    }
+    Serial.println("GALLERY cleared");
+    return;
+  }
+  if (command.startsWith("GALLERY ")) {
+    receiveUsbGallery(command);
+    return;
+  }
+  if (command.startsWith("FRAME ")) {
+    receiveUsbFrame(command);
+    return;
+  }
+  if (command == "LIGHT CHECK") {
+    checkTrafficLight();
+    return;
+  }
+  if (command.startsWith("LIGHT ")) {
+    const String mode = command.substring(6);
+    if (setLightMode(mode)) Serial.println("LIGHT MODE " + mode);
+    return;
+  }
+  if (command.startsWith("REUNION ")) {
+    const String value = command.substring(8);
+    char *end = nullptr;
+    const long long parsed = strtoll(value.c_str(), &end, 10);
+    if (!value.isEmpty() && end && *end == '\0' && setReunionEpoch(static_cast<int64_t>(parsed))) {
+      Serial.printf("REUNION saved %lld\n", static_cast<long long>(reunionEpoch));
+    }
+    return;
+  }
+  if (command.startsWith("SYNC ")) {
+    const time_t epoch = strtoll(command.c_str() + 5, nullptr, 10);
+    if (epoch > 1700000000 && llabs(epoch - time(nullptr)) > 2) {
+      const timeval clock = {epoch, 0};
+      settimeofday(&clock, nullptr);
+    }
+    updateScreenTime();
+    confirmFirmware();
+    Serial.println(String("DEVICE VERSION ") + FirmwareVersion);
+    Serial.println("DEVICE TIMEZONE " + timeZone);
+    if (!pendingOpened.isEmpty()) Serial.println("OPENED " + pendingOpened);
+    if (!pendingHeart.isEmpty()) Serial.println("HEART " + pendingHeart);
+    Serial.println("SYNC END");
+    return;
+  }
+  if (command.startsWith("HEART OK ") || command.startsWith("HEART OLD ")) {
+    const bool accepted = command.startsWith("HEART OK ");
+    finishHeart(command.substring(accepted ? 9 : 10), accepted);
+    return;
+  }
+  if (command.startsWith("OPENED DONE ")) {
+    if (pendingOpened == command.substring(12)) pendingOpened = "";
+    return;
+  }
+#if defined(FOR_INES_TEST_GESTURES)
+  if (command == "UI RESET") {
+    settings.remove("morningRead");
+    settings.remove("nightRead");
+    morningDismissed = nightDismissed = -1;
+    screenOff = false;
+    wakeUntil = 0;
+    updateScreenTime();
+    Serial.println("UI RESET END");
+    return;
+  }
+  if (command == "UI CHECK") {
+    Serial.printf("UI CHECK asleep=%d manual=%d greeting=%d day=%ld revealed=%d home=%d hour=%d\n",
+      asleep, screenOff, greetingKind, greetingDay, revealed, viewingHome, localHour());
+    return;
+  }
+  if (command == "LCD TITLE") {
+    uint8_t pixels[220 * 3];
+    Serial.println("TITLE RGB");
+    for (int y = 86; y < 130; ++y) {
+      display.readRectRGB(50, y, 220, 1, pixels);
+      Serial.write(pixels, sizeof(pixels));
+    }
+    return;
+  }
+  if (command == "LCD SCREEN") {
+    uint8_t pixels[Width * 3];
+    Serial.println("SCREEN RGB");
+    for (int y = 0; y < Height; ++y) {
+      display.readRectRGB(0, y, Width, 1, pixels);
+      Serial.write(pixels, sizeof(pixels));
+    }
+    return;
+  }
+  if (command == "WIFI CHECK") {
+    const auto ssid = settings.getString("ssid", "");
+    Serial.println(ssid.isEmpty() ? "WIFI EMPTY" :
+      ssid == "ParaInes-QA-Absent-9561" ? "WIFI TEST SAVED" : "WIFI CONFIGURED");
+    return;
+  }
+  if (command == "WIFI CLEAR TEST" && settings.getString("ssid", "") == "ParaInes-QA-Absent-9561") {
+    for (const auto key : {"ssid", "pass", "relay", "key"}) settings.remove(key);
+    wifiEnabled = false;
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect(true, true);
+    relay.clear();
+    deviceKey.clear();
+    Serial.println("WIFI TEST CLEARED");
+    return;
+  }
+  if (command.startsWith("GESTURE ")) {
+    int x, y, dx, dy;
+    if (sscanf(command.c_str() + 8, "%d %d %d %d", &x, &y, &dx, &dy) == 4) {
+      handleGesture(x, y, dx, dy);
+      Serial.println("GESTURE END");
+    }
+    return;
+  }
+#endif
+  if (command == "NET OFF") {
+    wifiEnabled = false;
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect();
+    Serial.println("NET OFF");
+    return;
+  }
+  if (command == "NET ON") {
+    const auto ssid = settings.getString("ssid");
+    if (!ssid.isEmpty()) joinNetwork(ssid, settings.getString("pass"));
+    Serial.println("NET ON");
+    return;
+  }
+  if (command != "PROVISION") return;
+
+  const String ssid = Serial.readStringUntil('\n');
+  const String password = Serial.readStringUntil('\n');
+  const String url = Serial.readStringUntil('\n');
+  const String key = Serial.readStringUntil('\n');
+  if (ssid.isEmpty() || ssid.length() > 32 || password.length() > 63 ||
+      !url.startsWith("https://") || url.endsWith("/") || url.length() > 180 ||
+      key.length() < 32 || key.length() > 100) {
+    Serial.println("PROVISION invalid");
+    return;
+  }
+  settings.putString("ssid", ssid);
+  settings.putString("pass", password);
+  settings.putString("relay", url);
+  settings.putString("key", key);
+  if (settings.getString("ssid") != ssid || settings.getString("pass") != password ||
+      settings.getString("relay") != url || settings.getString("key") != key) {
+    Serial.println("PROVISION storage error");
+    return;
+  }
+  relay = url;
+  deviceKey = key;
+  currentEtag = "";
+  pendingAck = false;
+  WiFi.disconnect();
+  joinNetwork(ssid, password);
+  Serial.println("PROVISION saved");
+}
+
+void setup() {
+  Serial.setRxBufferSize(4096);
+  Serial.begin(115200);
+  Serial.setTimeout(400);
+#if defined(FOR_INES_TEST_GESTURES)
+  settings.begin("for-ines-qa");
+#else
+  settings.begin("for-ines");
+#endif
+  relay = settings.getString("relay");
+  deviceKey = settings.getString("key");
+  siteAccess = settings.getString("siteAccess", "");
+  siteOrigin = settings.getString("siteOrigin", "");
+  morningDismissed = settings.getLong("morningRead", -1);
+  nightDismissed = settings.getLong("nightRead", -1);
+  locationZone = settings.getString("geoZone", "");
+  timeZone = settings.getString("tzName", "Asia/Dubai");
+  timeZoneRule = settings.getString("tzRule", "GST-4");
+  applyTimeZone(timeZone, timeZoneRule);
+  const String attemptedFirmware = settings.getString("updateTry", "");
+  if (!attemptedFirmware.isEmpty() && attemptedFirmware != FirmwareVersion) {
+    rejectedFirmware = attemptedFirmware;
+    firmwareError = "Previous update rolled back";
+  }
+  pendingHeart = settings.getString("heart", "");
+  lastHeart = settings.getString("lastheart", "");
+  lightMode = settings.getString("lightMode", "auto");
+  reunionEpoch = settings.getLong64("reunionAt", 0);
+  galleryFavs = settings.getULong64("galFavs", 0);
+  pinMode(LightRedPin, OUTPUT);
+  pinMode(LightGreenPin, OUTPUT);
+  pinMode(LightAmberPin, OUTPUT);
+  digitalWrite(LightRedPin, LOW);
+  digitalWrite(LightGreenPin, LOW);
+  digitalWrite(LightAmberPin, LOW);
+
+  pinMode(Backlight, OUTPUT);
+  digitalWrite(Backlight, LOW);
+  display.init();
+  display.setRotation(3);
+  display.reportController();
+
+  filesystemReady = LittleFS.begin(true);
+  loadGalleryIndex();
+#if !defined(FOR_INES_TEST_GESTURES)
+  if (filesystemReady) {
+    LittleFS.remove("/qa-current.frame");
+    LittleFS.remove("/qa-staged.frame");
+  }
+#endif
+  if (filesystemReady && drawSavedFrame(false)) {
+    pendingAck = true;
+  } else {
+    landingScreen(filesystemReady ? "Esperando tu mensaje" : "Error de memoria", true);
+  }
+  digitalWrite(Backlight, asleep ? LOW : HIGH);
+  dacWrite(Speaker, 128);
+  configTzTime(timeZoneRule.c_str(), "time.cloudflare.com", "pool.ntp.org");
+
+  const String ssid = settings.getString("ssid");
+  if (!ssid.isEmpty() && !relay.isEmpty() && !deviceKey.isEmpty()) {
+    joinNetwork(ssid, settings.getString("pass"));
+  }
+  Serial.println("READY");
+  Serial.println("para-ines-ota-v1");
+  Serial.println(String("DEVICE VERSION ") + FirmwareVersion);
+}
+
+void loop() {
+  readProvisioning();
+  readTouch();
+  updateScreenTime();
+  updateIdleHome();
+  updateGallery();
+  updateHourglass();
+  updateTrafficLight();
+  if (revealed && !viewingHome && !asleep && !greetingKind && (options & AnimationFlag) &&
+      static_cast<int32_t>(millis() - nextAnimationFrame) >= 0) {
+    slide = (slide + 1) % slideCount;
+    if (!paintSlide("gif")) nextAnimationFrame = millis() + 1500;
+  }
+  static bool wasConnected = false;
+  const bool connected = WiFi.status() == WL_CONNECTED;
+  if (connected != wasConnected) {
+    Serial.println(connected ? "WIFI connected" : "WIFI disconnected");
+    wasConnected = connected;
+    if (connected) nextLocationPoll = 0;
+  }
+  if (wifiEnabled && !connected && static_cast<int32_t>(millis() - retryWifiAt) >= 0) {
+    WiFi.reconnect();
+    retryWifiAt = millis() + 30000;
+  }
+
+  if (filesystemReady && !relay.isEmpty() && connected && time(nullptr) > 1700000000 &&
+      static_cast<int32_t>(millis() - nextPoll) >= 0) {
+    if (static_cast<int32_t>(millis() - nextLocationPoll) >= 0) locateTimeZone();
+    // A stale acknowledgment cannot prevent the next fetch.
+    pollFrame();
+    if (pendingAck) pendingAck = !receiptFinished(postReceipt("/api/displayed", currentEtag));
+    if (!pendingOpened.isEmpty() && receiptFinished(postReceipt("/api/opened", pendingOpened))) {
+      pendingOpened = "";
+    }
+    if (!pendingHeart.isEmpty()) {
+      const int result = postReceipt("/api/heart", pendingHeart);
+      if (receiptFinished(result)) finishHeart(pendingHeart, result != 409);
+    }
+    nextPoll = millis() + PollInterval;
+  }
+  if (!relay.isEmpty() && connected && time(nullptr) > 1700000000 &&
+      static_cast<int32_t>(millis() - nextFirmwarePoll) >= 0) {
+    pollFirmware();
+    reportDevice();
+    nextFirmwarePoll = millis() + (firmwareError.isEmpty() ? FirmwarePollInterval : 300000);
+  }
+  delay(10);
+}

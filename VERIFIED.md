@@ -1,0 +1,68 @@
+# Physical deployment verification
+
+| Sender | Content | ESP32 frame hash | LCD samples |
+|---|---|---|---|
+| Desktop WebKit | desktop note | f24483f9 | 4/4 |
+| Desktop WebKit | desktop JPEG photo | 44acf9ab | 4/4 |
+| iPhone-profile WebKit | iphone note | 5483d35a | 4/4 |
+| iPhone-profile WebKit | iphone HEIC photo | ebec5328 | 4/4 |
+
+The board restored its saved frame after a hardware reset. Two frames were sent while the USB bridge was down. On reconnect, the board picked up the newest one and returned a receipt.
+
+The HEIC send triggered the opt-in DAC chime on the physical ESP32. Audible playback was unverified.
+
+The final gift note was confirmed on the physical board through the public HTTPS sender.
+
+## Touchscreen features
+
+The ESP32 received a full three-photo album with separate captions, a countdown, bedtime mode, and a hidden envelope. It restored the album across a restart and accepted an atomic rewrite while the old copy was still in flash. Injected gestures on the ESP32 opened the envelope and swiped both ways. Each photo matched its sender checksum and four LCD pixel samples.
+
+A simulated Dubai bedtime turned off the backlight. The wake gesture turned it on again. Advancing the board clock one day reduced the countdown by one. A queued heart survived a restart and appeared on the private sender page. The test used simulated touch coordinates on the physical board. Physical finger input remains unverified.
+
+The release firmware passed ordinary note and HEIC sends with four matching LCD samples each. The optional chime triggered the ESP32 audio output. Desktop and iPhone-profile WebKit passed the sender layout checks. The relay rejected malformed frames and unauthorized or stale reactions.
+
+## Default envelopes and receipts
+
+In iPhone-profile WebKit, a default send arrived on the physical board as a sealed envelope. A simulated tap opened it and a second tap sent the heart. The two receipts survived a board restart and appeared separately on the sender page. An opt-out send arrived as a plain note, cleared the old receipts, and reset the checkbox to its checked default.
+
+The title was read back from the physical LCD and visually checked as “Para Inés.” The board saved a test Wi-Fi network while it was absent and retained the settings after restarting. The test configuration was removed. Joining the recipient’s network requires setup with her actual Wi-Fi details.
+
+## Media and saved phrases
+
+In iPhone-profile WebKit, a quick phrase filled the note and an edited phrase saved to the private relay appeared in a fresh browser context. The emoji picker inserted at the cursor. A built-in sticker and an uploaded sticker changed the rendered preview. The public sender link requires its private session for phrase reads and writes.
+
+The physical LCD displayed a custom envelope title. A simulated tap opened it and triggered playback. Five GIF frames matched their sender checksums and four LCD samples each. The open receipt appeared on the sender page, and a standard HEIC photo delivered afterward. The original live message and receipts were kept on the production relay.
+
+Built-in stickers were retested in iPhone-profile WebKit with canvas emoji glyphs disabled. Both a built-in sticker and a transparent WebP upload matched the sender checksum and four LCD pixel samples on the physical board. The sender showed a thumbnail, retained the sticker when the picker closed, and recovered after rejecting an all-transparent image.
+
+Simulated touch coordinates exercised **Volver** on the physical board for an envelope and a plain message. Both returned to the welcome screen and reopened with four matching LCD pixel samples. Rereading the envelope did not queue a second opening receipt. The release build reloaded the live message.
+
+
+## November 25 greetings and permanent hosting
+
+- Production firmware para-ines/2026-11-25.1 installed with two OTA application slots.
+- Physical LCD captures verified both greeting names and the accented í.
+- Diagnostic build tested 06:00/11:00 morning boundaries, 21:00/01:00 night boundaries, midnight continuity, daily reappearance, dismissal persistence across reboot, and no envelope open from greeting dismissal.
+- Screen-off tests verified backlight blanking, consumed wake gestures over both envelope and heart controls, normal actions on a subsequent tap, unchanged LED state, and wake at the next scheduled greeting.
+- Private permanent Site deployed successfully at https://para-ines-display.alfon3.chatgpt.site with R2 storage. Migrated frame bytes, revision, delivery/open/heart receipts and light setting, then removed the one-time migration endpoint.
+- Production board reported its software version to the permanent relay through the USB bridge after the old tunnel and local relay were stopped.
+- Board reports wifi_saved=0. Standalone Wi-Fi delivery and an actual Wi-Fi firmware download/reboot remain pending network provisioning.
+
+## Local time: November 25
+
+- Firmware para-ines/2026-11-25.2 changes greetings, bedtime, LED quiet hours and countdown days to the device’s local calendar.
+- Physical diagnostic board passed 63 Dubai/Madrid/Canary winter/summer greeting boundary cases, spring/fall DST transitions, year rollover, midnight night-dismissal continuity and saved timezone across a reset.
+- Physical screen-off, wake-consumption, greeting dismissal, bedtime and LED regression checks passed again with the local clock implementation.
+- Relay unit checks cover device location hints, missing/invalid locations, manual override, fixed-offset conversion and timezone headers on unchanged (304) frame responses.
+- Sites does not forward Cloudflare location metadata. The device and USB bridge instead look up their own IP timezone through HTTPS ipwho.is, once per connection/day (retry five minutes after a failed lookup), and send only the timezone to the authenticated relay. Spain’s DST rules are saved locally. Lookup failure keeps the last saved location; sender override is available.
+- Final permanent deployment succeeded: source commit 35797c79d5b206b14c9941010b7ef58b07a6d748. Hosted tests confirmed Dubai IP detection with X-Timezone-Source=location and all manual modes, restoring automatic mode afterward.
+- Installed production .2 on the physical board, verified flash hashes and reloaded the original frame with LCD=4/4. Published the identical image to the remote firmware endpoint. Production image is 1,535,066 bytes and contains no diagnostic gesture commands.
+- Live sender API -> permanent relay -> USB bridge -> physical ESP32 roundtrips confirmed Europe/Madrid, Atlantic/Canary and automatic Asia/Dubai. Message revision, displayed/opened/hearted receipts, envelope, bedtime and LED setting stayed unchanged. Permanent sender reports .2 and Asia/Dubai. Actual Wi-Fi location discovery and Wi-Fi OTA remain untested until a network is provisioned; physical schedule tests exercised the real board with injected UTC clock values.
+
+## Idle lights and return home: November 25
+
+- Automatic idle LEDs changed from amber to all outputs low; unread green, important blinking red, quiet hours and manual controls retain their behavior.
+- Physical .3 board GPIO readback verified automatic red=0 green=0 amber=0; manual amber, green and red each drove only the expected pin; automatic mode was restored.
+- Firmware .4 adds a five-minute inactivity return for open messages. Message arrival and touch restart the timer; GIF rendering and USB clock sync do not. It does not auto-open sealed envelopes, send likes, interrupt greetings, or wake a blanked display.
+- Installed and published production para-ines/2026-11-25.4. A real-time, untouched physical-board test confirmed HOME at 300.86 seconds after reset, following a restored message with four matching LCD samples. GPIO readback at home confirmed automatic red=0 green=0 amber=0. USB bridge resumed afterward.
+- Sender explanation deployed successfully from Site source commit bd7a31c51a42e1b5b12b025db42462ebd5543198.

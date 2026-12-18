@@ -1,0 +1,133 @@
+# Para Inés deployment and maintenance
+
+This guide keeps the project portable so **either Antigravity or ChatGPT** (or you directly in Terminal) can build firmware, update the web sender, and deploy the relay.
+
+## Release firmware remotely
+
+The ESP32 downloads released updates from the permanent private relay over HTTPS. It checks roughly once a minute while online and retries after connectivity returns. The existing update path verifies the SHA-256 checksum before switching OTA slots. The board can be at Inés’s house while you publish from another computer.
+
+A Git push records the source. To release a tested version, queue the matching firmware binary explicitly. On a fresh clone, install Arduino CLI with Espressif Arduino Core **3.3.13** and **LovyanGFX 1.3.0**. Python 3.10 or later runs the build tool. The existing Mac setup uses its bundled tools automatically.
+
+From the repository root, build the next version and review the firmware change. The tool prints the path to the binary.
+
+```bash
+python3 tools/build-firmware.py
+git add firmware/ForInes/ForInes.ino
+git commit -m 'Prepare display firmware release'
+git push
+```
+
+To queue that exact build, keep a local sender bookmark in `.runtime/sender-link` and the matching private Site access file in `.runtime/site-access`, both outside Git and readable only by you. The access file stores the relay origin and service token under `origin` and `token`. On the original Mac the tool already finds the saved sender bookmark in `outputs`.
+
+```bash
+python3 tools/build-firmware.py --publish-existing '/path/to/the/versioned.bin'
+```
+
+The sender page’s **Device software** section shows the queued version, the version reported by the board, its transport and last contact. Check that the board reports the new version over Wi-Fi after the download and reboot. Uploading a `.bin` in that section is also supported. Keep the board powered during installation.
+
+### Connect the board for home use
+
+Use **Set up display Wi-Fi.command** on the original Mac, or install `pyserial` and use `tools/board.py <serial-port> provision --relay https://para-ines-display.alfon3.chatgpt.site --secrets .dev.vars`. Enter the exact 2.4 GHz home network name and password when prompted. This saves the network and the relay credential through USB. The board can join the saved network once it is in range.
+
+For the handover check, power the board from a wall USB adapter and confirm a fresh **Wi-Fi** report on the sender page. Send a message over cellular. For the first remote release, confirm the new version reports back over Wi-Fi after it restarts.
+
+### Build the hosted sender bundle
+
+`sites/` contains the wrapper and manifest for the existing private Site. Run `bash sites/scripts/build.sh` and `node sites/scripts/validate-artifact.mjs` to generate and validate the Worker from the tracked `relay/` and `web/` sources. Use the existing Site project and keep its owner-only access when publishing the bundle. Firmware uploads use the live relay and do not require a Site redeploy.
+
+## Project Layout
+
+- **Source of truth**: `work/ines-display/`
+  - ESP32 firmware: `work/ines-display/firmware/ForInes/ForInes.ino`
+  - Relay Worker (Cloudflare Workers + R2): `work/ines-display/relay/worker.mjs`
+  - Web sender UI: `work/ines-display/web/` (`index.html`, `sender.js`, `style.css`)
+  - Wrangler config: `work/ines-display/wrangler.toml`
+  - Local secrets (`SENDER_TOKEN`, `DEVICE_TOKEN`): `work/ines-display/.dev.vars`
+  - USB & build tools: `work/ines-display/tools/` (`build-firmware.py`, `install-updater.py`, `board.py`)
+- **ChatGPT Sites mirror**: `work/ines-permanent/` (generated from `work/ines-display/` via `node scripts/sync-relay.mjs`)
+
+---
+
+## Option A: Migrate Relay to Cloudflare Workers (Free Tier, Recommended)
+
+The relay (`relay/worker.mjs` + `wrangler.toml`) is already a native Cloudflare Worker with static `[assets]` and an R2 bucket (`FRAMES`).
+
+**Cost**: Free on Cloudflare Workers Free tier (100,000 req/day; the ESP32 polls ~17,280 req/day) + R2 Free tier (10 GB storage, 10M reads/mo; note Cloudflare requires a payment method on file to activate R2 even at \$0/month).
+
+### One-Time Migration Steps
+
+Run from `/Users/alfonsoforcen/Documents/Codex/2026-11-18/rer/work/ines-display`:
+
+```bash
+WRANGLER=../tools/node_modules/.bin/wrangler
+
+# 1. Sign in to your free Cloudflare account
+$WRANGLER login
+
+# 2. Create the R2 bucket referenced in wrangler.toml
+$WRANGLER r2 bucket create ines-display
+
+# 3. Upload SENDER_TOKEN and DEVICE_TOKEN from .dev.vars
+grep '^SENDER_TOKEN=' .dev.vars | cut -d= -f2- | tr -d '"' | $WRANGLER secret put SENDER_TOKEN
+grep '^DEVICE_TOKEN=' .dev.vars | cut -d= -f2- | tr -d '"' | $WRANGLER secret put DEVICE_TOKEN
+
+# 4. Deploy the Worker + web sender assets
+$WRANGLER deploy
+```
+
+Note the deployed URL printed by Wrangler (e.g. `https://ines-display.<subdomain>.workers.dev`).
+
+### Point the ESP32 & Bookmark to Cloudflare
+
+1. Update `outputs/Private sender link.txt` to:
+   `https://ines-display.<subdomain>.workers.dev#<SENDER_TOKEN>`
+2. Re-run the USB updater once (with the ESP32 plugged in) so the board saves the new relay URL:
+   ```bash
+   cd /Users/alfonsoforcen/Documents/Codex/2026-11-18/rer
+   work/serial-venv/bin/python work/ines-display/tools/install-updater.py
+   ```
+3. Open your new private bookmark on Mac/iPhone — no ChatGPT sign-in required.
+
+### Future Web / Relay Updates (Cloudflare)
+
+```bash
+cd /Users/alfonsoforcen/Documents/Codex/2026-11-18/rer/work/ines-display
+../tools/node_modules/.bin/wrangler deploy
+```
+
+---
+
+## Option B: Keep ChatGPT Sites (`para-ines-display.alfon3.chatgpt.site`)
+
+If staying on ChatGPT Sites instead of Cloudflare:
+
+1. Sync and build the bundle:
+   ```bash
+   cd /Users/alfonsoforcen/Documents/Codex/2026-11-18/rer/work/ines-permanent
+   node scripts/sync-relay.mjs && bash scripts/build.sh && node scripts/validate-artifact.mjs
+   ```
+2. Publish `work/ines-permanent` from ChatGPT using its Sites hosting tool (`project_id` is in `.openai/hosting.json`).
+
+---
+
+## Firmware Build, Flash & USB Commands
+
+Run from `/Users/alfonsoforcen/Documents/Codex/2026-11-18/rer`:
+
+- **Build new versioned OTA binary** (must stay ≤ `0x180000` / 1.5 MB):
+  ```bash
+  work/serial-venv/bin/python work/ines-display/tools/build-firmware.py
+  ```
+- **Flash over USB** (preserves Wi-Fi, saved messages, and settings):
+  ```bash
+  work/serial-venv/bin/python work/ines-display/tools/install-updater.py
+  ```
+- **Queue Wi-Fi OTA update** on the active relay:
+  ```bash
+  work/serial-venv/bin/python work/ines-display/tools/build-firmware.py --publish
+  ```
+- **Set or clear the lock-screen reunion countdown over USB** (immediate):
+  ```bash
+  work/serial-venv/bin/python work/ines-display/tools/board.py /dev/cu.usbserial-1460 reunion 2027-01-27T12:00+01:00
+  work/serial-venv/bin/python work/ines-display/tools/board.py /dev/cu.usbserial-1460 reunion clear
+  ```
