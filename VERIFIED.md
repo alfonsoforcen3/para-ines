@@ -66,3 +66,10 @@ Simulated touch coordinates exercised **Volver** on the physical board for an en
 - Firmware .4 adds a five-minute inactivity return for open messages. Message arrival and touch restart the timer; GIF rendering and USB clock sync do not. It does not auto-open sealed envelopes, send likes, interrupt greetings, or wake a blanked display.
 - Installed and published production para-ines/2026-11-25.4. A real-time, untouched physical-board test confirmed HOME at 300.86 seconds after reset, following a restored message with four matching LCD samples. GPIO readback at home confirmed automatic red=0 green=0 amber=0. USB bridge resumed afterward.
 - Sender explanation deployed successfully from Site source commit bd7a31c51a42e1b5b12b025db42462ebd5543198.
+
+## 2026-12-22 · Wireless installation and photo delivery
+
+- Released `para-ines/2026-12-22.1` from source commit `bf8db69` via the production HTTPS relay. The application image is 1,560,160 bytes. Its SHA-256 is `28bfd5e820ea110d76627f3d0548665e2aa724ef938a3232408544f805c4812d`. Only 12,704 bytes remain in the OTA slot.
+- The display downloaded the release over Wi-Fi, changed from app0 to app1, restored its previous frame, reconnected and printed `UPDATE boot confirmed` after 30 seconds. The relay reported the matching version, Wi-Fi transport and no error. USB supplied power and serial diagnostics. No USB flash or USB frame transfer was used.
+- The sender's rendering and encoding functions produced a single captioned JPEG test frame with no envelope or sound. The production relay accepted it via the sender API. The physical board reported the expected FNV-1a checksum `3e6fa697`, a live LCD check of 4/4 and a matching display receipt.
+- Host-side checks covered the icon state transitions and suppressed drawing, relay round trips and rejection of a corrupted firmware image. No forced rollback, browser file picker, full album, gallery replacement or destination-network test was performed.
