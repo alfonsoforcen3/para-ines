@@ -47,7 +47,7 @@ constexpr uint32_t GalleryMagic = 0x50494731; // "PIG1"
 constexpr uint32_t GalleryIntervalMs = 12000;
 constexpr int MaxGalleryBytes = 524288;
 constexpr uint32_t PollInterval = 5000;
-constexpr char FirmwareVersion[] = "para-ines/2026-12-17.1";
+constexpr char FirmwareVersion[] = "para-ines/2026-12-22.1";
 constexpr uint32_t FirmwarePollInterval = 60000;
 
 class Display : public lgfx::LGFX_Device {
@@ -196,6 +196,11 @@ void checkTrafficLight() {
                 digitalRead(LightRedPin), digitalRead(LightGreenPin), digitalRead(LightAmberPin));
 }
 
+// The Arduino default accepts a new image before setup() has run.
+extern "C" bool verifyRollbackLater() { return true; }
+bool verifyingUpdate = false;
+bool reportedOverWifi = false;
+
 void confirmFirmware() {
   if (!filesystemReady || display.width() != Width || display.height() != Height ||
       millis() < 30000) return;
@@ -203,6 +208,7 @@ void confirmFirmware() {
   if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
       state == ESP_OTA_IMG_PENDING_VERIFY &&
       esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+    verifyingUpdate = false;
     settings.remove("updateTry");
     Serial.println("UPDATE boot confirmed");
   }
@@ -268,7 +274,7 @@ void drawScreenOffButton() {
 
 long localDay(time_t now = time(nullptr));
 bool paintSlide(const char *reason);
-void landingScreen(const char *detail, bool showTitle, bool envelope = false);
+void landingScreen(const char *detail, bool showTitle, bool envelope = false, bool home = true);
 
 bool hasActiveReunion() {
   const time_t now = time(nullptr);
@@ -485,6 +491,29 @@ void drawGalleryArrows() {
   display.drawLine(307, 120, 301, 127, Arrow);
 }
 
+// Only the plain home page owns this patch of the LCD. Other pages
+// (including a sealed envelope) may occupy the same pixels.
+bool homeWifiVisible = false;
+int lastWifiPhase = -1;
+
+void updateHomeWifi() {
+  if (!homeWifiVisible || asleep || screenOff || greetingKind || viewingGallery) return;
+  const bool online = WiFi.status() == WL_CONNECTED;
+  const int phase = online ? 4 : wifiEnabled ? int((millis() / 360) % 4) : 0;
+  if (phase == lastWifiPhase) return;
+  lastWifiPhase = phase;
+  constexpr int x = Width - 20, y = 21;
+  constexpr uint16_t dim = 0x528a;
+  const uint16_t lit = online ? 0xffff : 0xff75;
+  display.startWrite();
+  display.fillCircle(x, y, 2, online || wifiEnabled ? lit : dim);
+  for (int ring = 1; ring <= 3; ++ring) {
+    const int radius = 2 + ring * 4;
+    display.fillArc(x, y, radius, radius - 1, 225, 315, phase >= ring ? lit : dim);
+  }
+  display.endWrite();
+}
+
 bool drawGalleryPhoto(uint16_t index) {
   if (!galleryCount || index >= galleryCount) return false;
   auto file = LittleFS.open(GalleryFile, "r");
@@ -502,6 +531,7 @@ bool drawGalleryPhoto(uint16_t index) {
     return false;
   }
   renderedDay = localDay();
+  homeWifiVisible = false;
   display.drawJpg(buf, size, 0, 0);
   free(buf);
   if (hasActiveReunion()) drawReunionBanner();
@@ -539,9 +569,11 @@ void updateHourglass() {
   nextHourglassTick = millis() + (hourglassFrame < 4 ? 420 : hourglassFrame == 4 ? 350 : 160);
 }
 
-void landingScreen(const char *detail, bool showTitle, bool envelope) {
+void landingScreen(const char *detail, bool showTitle, bool envelope, bool home) {
   renderedDay = localDay();
   const bool showReunion = hasActiveReunion();
+  homeWifiVisible = home && !envelope;
+  lastWifiPhase = -1;
   display.fillScreen(0x1082);
   display.setTextColor(0xff75);
   display.setTextDatum(middle_center);
@@ -596,6 +628,7 @@ void drawGreeting() {
   const bool morning = greetingKind == 1;
   const uint16_t background = morning ? 0xff5b : 0x1082;
   const uint16_t foreground = morning ? 0x790c : 0xff75;
+  homeWifiVisible = false;
   display.fillScreen(background);
   display.fillCircle(Width / 2, 51, 16, morning ? 0xfdc4 : 0xff9b);
   if (morning) {
@@ -762,6 +795,7 @@ bool paintSlide(const char *reason) {
   const bool verify = strcmp(reason, "gif") != 0;
 #endif
 
+  homeWifiVisible = false;
   display.startWrite();
   for (int y = 0; y < Height; ++y) {
     const int sourceY = y * sourceHeight / Height;
@@ -1091,7 +1125,10 @@ void reportDevice() {
   const int result = http.POST(String("{\"version\":\"") + FirmwareVersion +
     "\",\"transport\":\"wifi\",\"timezone\":\"" + timeZone +
     "\",\"error\":\"" + firmwareError + "\"}");
-  if (result == 204) confirmFirmware();
+  if (result == 204) {
+    reportedOverWifi = true;
+    confirmFirmware();
+  } else Serial.printf("RELAY HTTP %d\n", result);
 }
 
 void pollFirmware() {
@@ -1102,7 +1139,10 @@ void pollFirmware() {
   http.collectHeaders(headers, 2);
   http.addHeader("If-None-Match", String("\"") + FirmwareVersion + "\"");
   const int result = http.GET();
-  if (result == 204 || result == 304) return;
+  if (result == 204 || result == 304) {
+    if (rejectedFirmware.isEmpty()) firmwareError = "";
+    return;
+  }
   const String version = http.header("X-Firmware-Version");
   const String sha256 = http.header("X-Firmware-SHA256");
   const int size = http.getSize();
@@ -1118,7 +1158,7 @@ void pollFirmware() {
     firmwareError = "Cannot prepare update";
     return;
   }
-  landingScreen("Actualizando...", true);
+  landingScreen("Actualizando...", true, false, false);
   Serial.println("UPDATE downloading " + version);
   const size_t received = Update.writeStream(*http.getStreamPtr());
   if (received != static_cast<size_t>(size) || Update.hasError()) {
@@ -1193,9 +1233,16 @@ void pollFrame() {
 
   auto staging = LittleFS.open(StagedFile, "w");
   if (!staging || staging.print(etag + "\n") != etag.length() + 1) return;
+  const int expected = http.getSize();
   const int received = http.writeToStream(&staging);
   staging.close();
   http.end();
+  // A truncated album can itself be a valid one-photo frame.
+  if (received != expected) {
+    LittleFS.remove(StagedFile);
+    Serial.println("FRAME staging incomplete");
+    return;
+  }
   pendingAck = commitFrame(etag, received);
 }
 
@@ -1384,7 +1431,7 @@ void readProvisioning() {
       settimeofday(&clock, nullptr);
     }
     updateScreenTime();
-    confirmFirmware();
+    if (!verifyingUpdate || reportedOverWifi) confirmFirmware();
     Serial.println(String("DEVICE VERSION ") + FirmwareVersion);
     Serial.println("DEVICE TIMEZONE " + timeZone);
     if (!pendingOpened.isEmpty()) Serial.println("OPENED " + pendingOpened);
@@ -1522,6 +1569,9 @@ void setup() {
   timeZone = settings.getString("tzName", "Asia/Dubai");
   timeZoneRule = settings.getString("tzRule", "GST-4");
   applyTimeZone(timeZone, timeZoneRule);
+  esp_ota_img_states_t bootState;
+  verifyingUpdate = esp_ota_get_state_partition(esp_ota_get_running_partition(), &bootState) == ESP_OK &&
+                    bootState == ESP_OTA_IMG_PENDING_VERIFY;
   const String attemptedFirmware = settings.getString("updateTry", "");
   if (!attemptedFirmware.isEmpty() && attemptedFirmware != FirmwareVersion) {
     rejectedFirmware = attemptedFirmware;
@@ -1545,7 +1595,8 @@ void setup() {
   display.setRotation(3);
   display.reportController();
 
-  filesystemReady = LittleFS.begin(true);
+  // Never format the saved photos during an unconfirmed boot.
+  filesystemReady = LittleFS.begin(!verifyingUpdate);
   loadGalleryIndex();
 #if !defined(FOR_INES_TEST_GESTURES)
   if (filesystemReady) {
@@ -1556,7 +1607,7 @@ void setup() {
   if (filesystemReady && drawSavedFrame(false)) {
     pendingAck = true;
   } else {
-    landingScreen(filesystemReady ? "Esperando tu mensaje" : "Error de memoria", true);
+    landingScreen(filesystemReady ? "Esperando tu mensaje" : "Error de memoria", true, false, filesystemReady);
   }
   digitalWrite(Backlight, asleep ? LOW : HIGH);
   dacWrite(Speaker, 128);
@@ -1572,6 +1623,13 @@ void setup() {
 }
 
 void loop() {
+  if (verifyingUpdate) {
+    if (reportedOverWifi) confirmFirmware();
+    if (verifyingUpdate && millis() >= 240000 && esp_ota_check_rollback_is_possible()) {
+      Serial.println("UPDATE health check timed out");
+      esp_ota_mark_app_invalid_rollback_and_reboot();
+    }
+  }
   readProvisioning();
   readTouch();
   updateScreenTime();
@@ -1579,6 +1637,7 @@ void loop() {
   updateGallery();
   updateHourglass();
   updateTrafficLight();
+  updateHomeWifi();
   if (revealed && !viewingHome && !asleep && !greetingKind && (options & AnimationFlag) &&
       static_cast<int32_t>(millis() - nextAnimationFrame) >= 0) {
     slide = (slide + 1) % slideCount;
@@ -1589,7 +1648,10 @@ void loop() {
   if (connected != wasConnected) {
     Serial.println(connected ? "WIFI connected" : "WIFI disconnected");
     wasConnected = connected;
-    if (connected) nextLocationPoll = 0;
+    if (connected) {
+      nextLocationPoll = 0;
+      nextPoll = nextFirmwarePoll = millis();
+    }
   }
   if (wifiEnabled && !connected && static_cast<int32_t>(millis() - retryWifiAt) >= 0) {
     WiFi.reconnect();
@@ -1613,7 +1675,7 @@ void loop() {
   }
   if (!relay.isEmpty() && connected && time(nullptr) > 1700000000 &&
       static_cast<int32_t>(millis() - nextFirmwarePoll) >= 0) {
-    pollFirmware();
+    if (!verifyingUpdate) pollFirmware();
     reportDevice();
     nextFirmwarePoll = millis() + (firmwareError.isEmpty() ? FirmwarePollInterval : 300000);
   }

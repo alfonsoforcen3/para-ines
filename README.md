@@ -49,6 +49,12 @@ To stop the live services on the Mac Mini:
 
 ## Standalone home Wi-Fi
 
+The small fan in the top right of the black **Para Inés** home screen fills in gold while joining Wi-Fi and stays white when connected. A dim fan means Wi-Fi is inactive. It stays off messages, envelopes, greetings and the gallery. **Apagar** blanks the backlight while the display keeps checking for updates.
+
+The icon shows the local Wi-Fi connection. To verify the whole path, look for a recent **Wi-Fi** report in **Device software** and a **Displayed** receipt for your latest send. The relay holds just the latest message. Let each one arrive before sending another. Photo messages and captions use the same path as notes. The separate permanent gallery is loaded over USB and shares storage with incoming messages. If a large album stalls, send one photo at a time.
+
+Before leaving the display at a different address, provision the destination 2.4 GHz network and confirm a fresh Wi-Fi report there with the display on wall power. The board saves one network. Changing the password or network name without reprovisioning can leave the display unreachable.
+
 The deployed private Site already provides a stable HTTPS URL. For an optional separate self-hosted Cloudflare Worker, use a named Workers deployment. In an authenticated Cloudflare account, create a private R2 bucket named ines-display, or update bucket_name in wrangler.toml to match a private bucket. From the project directory:
 
     npx wrangler login
