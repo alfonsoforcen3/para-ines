@@ -81,3 +81,9 @@ Simulated touch coordinates exercised **Volver** on the physical board for an en
 - Installed firmware 2026-12-22.2 over Wi-Fi. The 1,563,248-byte image passed SHA-256 verification and the new boot was confirmed. The private sender and relay were deployed from Sites commit 5f336d5e7ba78fbf0db3a840d5f7bc5eb05a956e.
 - The display retried a failed initial request, confirmed the 56-photo migration, confirmed 57 after a test addition via the sender API and 58 after a Chrome file-picker upload. Removed only the two test entries in Chrome. The sender and display both confirmed 56. All 56 compressed JPEGs, IDs and order matched the expected selection. The final gallery is 265,105 bytes.
 - A hardware reset loaded 56 photos before reconnecting. The device acknowledged the same gallery after reconnecting, without downloading it again. The separate message revision stayed unchanged. Tested on the current network. The destination Wi-Fi and individual slideshow rendering were not verified.
+
+## 2026-12-22 · Standalone Wi-Fi and new photo notifications
+
+- The Air had no display serial port. The production relay received display receipts for the initial welcome and its corrected pink replacement. Device reports confirmed firmware 2026-12-22.3 over Wi-Fi. The image was 1,563,936 bytes.
+- The Chrome gallery uploader added four distinct photos. The ESP32 acknowledged the 60-photo revision, 299,892 bytes. The preceding 56 JPEG checksums and IDs were unchanged. Host checks covered unseen IDs, reorder, removal and favorites. The physical LED and badge were not independently observed.
+- Corrected the relay to distinguish an absent countdown setting from explicit clearing. Verified absent, configured, malformed and cleared cases on conditional frame fetches. The sender showed the restored target. The device does not report its timer value separately.

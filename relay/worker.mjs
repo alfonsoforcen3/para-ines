@@ -136,7 +136,7 @@ async function getReunion(bucket) {
   const meta = (await bucket.head(reunionKey))?.customMetadata;
   const date = meta?.date ?? '';
   const epoch = Number.parseInt(meta?.epoch ?? '0', 10) || 0;
-  return { date, epoch };
+  return { date, epoch, configured: Boolean(meta) };
 }
 
 async function putReunion(request, bucket) {
@@ -150,7 +150,7 @@ async function putReunion(request, bucket) {
   }
   const date = typeof body?.date === 'string' ? body.date.trim() : '';
   const epoch = Number(body?.epoch ?? 0);
-  if (!date || !epoch) {
+  if (body?.date === '' && body?.epoch === 0) {
     await bucket.put(reunionKey, '', { customMetadata: { date: '', epoch: '0' } });
     return json({ date: '', epoch: 0 });
   }
@@ -371,7 +371,8 @@ async function getFrame(request, bucket) {
   ]);
   const lightHeaders = {
     'X-Light-Mode': lightMode,
-    'X-Reunion-At': String(reunion.epoch),
+    // A missing relay setting must preserve a timer already saved on the board.
+    ...(reunion.configured ? {'X-Reunion-At': String(reunion.epoch)} : {}),
     ...clockHeaders,
     'X-Gallery': gallery?.customMetadata.hash || '',
   };

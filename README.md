@@ -53,9 +53,13 @@ The small fan in the top right of the black **Para Inés** home screen fills in 
 
 The icon shows the local Wi-Fi connection. To verify the whole path, look for a recent **Wi-Fi** report in **Device software** and a **Displayed** receipt for your latest send. The relay holds just the latest message. Let each one arrive before sending another. Photo messages and captions use the same path as notes. The permanent gallery shares storage with incoming messages. If a large album stalls, send one photo at a time.
 
+The lock-screen countdown uses the local time of the browser that saves it. It appears on the home screen and sealed envelopes. Use **Volver** to leave an open note and see the timer. A relay without a configured countdown preserves the device’s existing timer. Only an explicit clear sends a zero timestamp.
+
 ### Permanent gallery
 
 Open **Permanent gallery** in the private sender. Use **Add photos** or **Remove**, review the thumbnails, then choose **Save to display**. **Discard edits** reloads the last uploaded gallery. Wait for **Saved on the display** before leaving. If the device is offline, the latest saved selection waits for it. Gallery changes are independent of **Send to Inés** and do not play a chime.
+
+On the black home screen, **Fotos** shows a green count of new gallery photos. Tap it to open the first unseen photo. A photo counts as seen once drawn while awake, including during automatic slides. The count survives restarts. Automatic lighting shows green for unread photos or messages during daytime, with blinking red taking priority for important unread messages.
 
 The browser fits each new image into a 320 × 240 JPEG. The gallery holds up to 64 photos within 320,000 bytes. Keep your originals separately. A photo keeps its favorite when other photos are removed. A new upload of the same photo is a new entry. If a save stays queued after a large multi-photo message, send one small note or single photo and wait for its receipt to free staging space. Do not clear the gallery or reflash to fix a pending sync.
 

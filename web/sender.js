@@ -151,19 +151,19 @@ function drawCard(index) {
     }
   } else {
     const background = context.createLinearGradient(0, 0, width, height);
-    background.addColorStop(0, '#482336');
-    background.addColorStop(1, '#803d54');
+    background.addColorStop(0, '#ffcee2');
+    background.addColorStop(1, '#f281af');
     context.fillStyle = background;
     context.fillRect(0, 0, width, height);
-    context.strokeStyle = '#d2a3a2';
+    context.strokeStyle = '#fff1f6';
     context.strokeRect(9.5, 9.5, width - 19, height - 19);
     if (note) {
       context.font = '11px system-ui, sans-serif';
-      drawText({ lines: ['PARA INÉS'], lineHeight: 14 }, 32, '#f4cacc');
+      drawText({ lines: ['PARA INÉS'], lineHeight: 14 }, 32, '#782046');
     }
     const layout = fitText(note || (sticker ? '' : countdown.value ? 'Cuenta atrás' : 'Para Inés'), note ? 36 : 44, note ? 165 : 180);
     fits = Boolean(layout);
-    if (layout) drawText(layout, note ? 129 : 120, '#fff4ec');
+    if (layout) drawText(layout, note ? 129 : 120, '#50152f');
   }
   if (sticker) drawSticker(!photo && !note && !countdown.value);
   return fits;

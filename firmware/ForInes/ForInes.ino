@@ -49,7 +49,7 @@ constexpr uint32_t GalleryMagic = 0x50494731; // "PIG1"
 constexpr uint32_t GalleryIntervalMs = 12000;
 constexpr int MaxGalleryBytes = 524288;
 constexpr uint32_t PollInterval = 5000;
-constexpr char FirmwareVersion[] = "para-ines/2026-12-22.2";
+constexpr char FirmwareVersion[] = "para-ines/2026-12-22.3";
 constexpr uint32_t FirmwarePollInterval = 60000;
 
 class Display : public lgfx::LGFX_Device {
@@ -129,6 +129,7 @@ uint16_t galleryCount = 0;
 uint16_t galleryIndex = 0;
 uint32_t nextGallerySlide = 0;
 uint64_t galleryFavs = 0;
+uint64_t unreadPhotos = 0;
 LGFX_Sprite hourglassSprite(&display);
 LGFX_Sprite countdownSprite(&display);
 int slide = 0, slideCount = 1;
@@ -222,7 +223,8 @@ void updateTrafficLight() {
   const char *state = "off";
   if (now > 1700000000 && hour >= 8 && hour < 22) {
     if (lightMode == "auto") {
-      state = lightUnread ? ((options & ImportantFlag) ? "blink" : "green") : "off";
+      if (lightUnread && (options & ImportantFlag)) state = "blink";
+      else if (lightUnread || unreadPhotos) state = "green";
     } else if (lightMode == "amber" || lightMode == "green" || lightMode == "red" || lightMode == "blink") {
       state = lightMode.c_str();
     }
@@ -457,7 +459,13 @@ void drawHomeButtons() {
     display.fillRoundRect(xs[i], BtnY, BtnW, BtnH, 9, enabled[i] ? 0x2104 : 0x18c3);
     display.drawRoundRect(xs[i], BtnY, BtnW, BtnH, 9, enabled[i] ? 0x8a52 : 0x4208);
     display.setTextColor(enabled[i] ? 0xff75 : 0x738e);
-    display.drawString(labels[i], xs[i] + BtnW / 2, BtnY + BtnH / 2);
+    const bool badge = i == 1 && unreadPhotos;
+    display.drawString(labels[i], xs[i] + BtnW / 2 - (badge ? 12 : 0), BtnY + BtnH / 2);
+    if (badge) {
+      display.fillRoundRect(xs[i] + 61, BtnY + 7, 25, 20, 9, 0x5e72);
+      display.setTextColor(0x1082);
+      display.drawNumber(__builtin_popcountll(unreadPhotos), xs[i] + 73, BtnY + 17);
+    }
   }
 }
 
@@ -534,8 +542,13 @@ bool drawGalleryPhoto(uint16_t index) {
   }
   renderedDay = localDay();
   homeWifiVisible = false;
-  display.drawJpg(buf, size, 0, 0);
+  const bool drawn = display.drawJpg(buf, size, 0, 0);
   free(buf);
+  if (!drawn) return false;
+  if (index < 64 && (unreadPhotos & (1ULL << index)) && !asleep && !greetingKind) {
+    unreadPhotos &= ~(1ULL << index);
+    settings.putULong64("newPhotos", unreadPhotos);
+  }
   if (hasActiveReunion()) drawReunionBanner();
   drawGalleryArrows();
   drawGalleryHeart();
@@ -1001,7 +1014,8 @@ void handleGesture(int x, int y, int dx, int dy) {
       } else if (x <= 211) {
         if (galleryCount > 0) {
           viewingGallery = true;
-          drawGalleryPhoto(galleryIndex);
+          if (unreadPhotos) galleryIndex = __builtin_ctzll(unreadPhotos);
+          if (!drawGalleryPhoto(galleryIndex)) viewingGallery = false;
         }
       } else if (!currentEtag.isEmpty()) {
         viewingHome = false;
@@ -1267,15 +1281,22 @@ bool installGallery() {
   uint16_t n, oldCount;
   if (received != expected || galleryDigest(GalleryStagedFile) != galleryWanted ||
       !photoIds(GalleryStagedFile, ids, n, false)) return false;
-  uint64_t favs = 0;
+  uint64_t favs = 0, pending = 0;
   if (photoIds(GalleryFile, oldIds, oldCount, true)) {
     for (int i = 0; i < n; ++i) {
+      bool fresh = true;
       for (int j = 0; j < oldCount; ++j) {
-        if (ids[i] == oldIds[j] && (galleryFavs & (1ULL << j))) favs |= 1ULL << i;
+        if (ids[i] != oldIds[j]) continue;
+        if (galleryFavs & (1ULL << j)) favs |= 1ULL << i;
+        fresh = unreadPhotos & (1ULL << j);
+        break;
       }
+      if (fresh) pending |= 1ULL << i;
     }
   }
   if (!LittleFS.rename(GalleryStagedFile, GalleryFile)) return false;
+  unreadPhotos = pending;
+  settings.putULong64("newPhotos", unreadPhotos);
   galleryFavs = favs;
   settings.putULong64("galFavs", favs);
   galleryIndex = 0;
@@ -1286,7 +1307,10 @@ bool installGallery() {
     viewingGallery = false;
     viewingHome = true;
     if (!greetingKind) landingScreen("", true);
-  } else if (viewingGallery && !greetingKind) drawGalleryPhoto(0);
+  } else if (viewingGallery && !greetingKind) {
+    if (unreadPhotos) galleryIndex = __builtin_ctzll(unreadPhotos);
+    drawGalleryPhoto(galleryIndex);
+  }
   else if (homeWifiVisible) drawHomeButtons();
   return galleryCount == n && galleryHash == galleryWanted;
 }
@@ -1693,6 +1717,7 @@ void setup() {
   lightMode = settings.getString("lightMode", "auto");
   reunionEpoch = settings.getLong64("reunionAt", 0);
   galleryFavs = settings.getULong64("galFavs", 0);
+  unreadPhotos = settings.getULong64("newPhotos", 0);
   pinMode(LightRedPin, OUTPUT);
   pinMode(LightGreenPin, OUTPUT);
   pinMode(LightAmberPin, OUTPUT);
@@ -1714,6 +1739,7 @@ void setup() {
     galleryHash = galleryDigest(GalleryFile);
   }
   loadGalleryIndex();
+  if (galleryCount < 64) unreadPhotos &= (1ULL << galleryCount) - 1;
 #if !defined(FOR_INES_TEST_GESTURES)
   if (filesystemReady) {
     LittleFS.remove("/qa-current.frame");
