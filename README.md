@@ -49,7 +49,7 @@ To stop the live services on the Mac Mini:
 
 ## Standalone home Wi-Fi
 
-The small fan in the top right of the black **Para Inés** home screen fills in gold while joining Wi-Fi and stays white when connected. A dim fan means Wi-Fi is inactive. It stays off messages, envelopes, greetings and the gallery. **Apagar** blanks the backlight while the display keeps checking for updates.
+The small fan in the top right of the black **Para Inés** home screen fills in gold while joining Wi-Fi and stays white when connected. Tap the fan to show the current Wi-Fi name for six seconds. Tap again to dismiss it. While disconnected the display shows its connection status instead of a saved network name. A dim fan means Wi-Fi is inactive. It stays off messages, envelopes, greetings and the gallery. **Apagar** blanks the backlight while the display keeps checking for updates.
 
 The icon shows the local Wi-Fi connection. To verify the whole path, look for a recent **Wi-Fi** report in **Device software** and a **Displayed** receipt for your latest send. The relay holds just the latest message. Let each one arrive before sending another. Photo messages and captions use the same path as notes. The permanent gallery shares storage with incoming messages. If a large album stalls, send one photo at a time.
 
@@ -64,6 +64,8 @@ In the private sender, open **Drawings from Inés** to read the latest reply and
 The message button has a **1** badge for an unread note. A renewed welcome uses amber in Automatic mode during the normal daytime light schedule. Opening it clears its alert. The gallery's green count remains independent.
 
 ### Permanent gallery
+
+In **Fotos**, tap the four-square button at the top center of a photo to browse 12 thumbnails at once. Swipe or use the arrows to change pages. Tap a thumbnail to open that photo. **Volver** returns to the photo you started from. The grid pauses automatic slides, hides the timer while browsing and leaves unread counts alone. Opening a full photo resumes the slideshow and restores the countdown.
 
 Open **Permanent gallery** in the private sender. Use **Add photos** or **Remove**, review the thumbnails, then choose **Save to display**. **Discard edits** reloads the last uploaded gallery. Wait for **Saved on the display** before leaving. If the device is offline, the latest saved selection waits for it. Gallery changes are independent of **Send to Inés** and do not play a chime.
 

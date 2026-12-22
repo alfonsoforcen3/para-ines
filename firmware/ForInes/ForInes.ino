@@ -7,6 +7,7 @@
 #include <NetworkClientSecure.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <mbedtls/sha256.h>
 #include <HEXBuilder.h>
 #include <Update.h>
@@ -54,7 +55,7 @@ constexpr uint32_t GalleryMagic = 0x50494731; // "PIG1"
 constexpr uint32_t GalleryIntervalMs = 12000;
 constexpr int MaxGalleryBytes = 524288;
 constexpr uint32_t PollInterval = 5000;
-constexpr char FirmwareVersion[] = "para-ines/2026-12-22.7";
+constexpr char FirmwareVersion[] = "para-ines/2026-12-22.8";
 constexpr uint32_t FirmwarePollInterval = 60000;
 
 class Display : public lgfx::LGFX_Device {
@@ -142,6 +143,9 @@ uint32_t nextAnimationFrame = 0;
 bool revealed = true, asleep = false, touchDown = false;
 bool viewingHome = false;
 bool viewingGallery = false;
+// A negative page means the ordinary full-screen gallery.
+int gridPage = -1, nextTile = 0;
+constexpr int Tiles = 12;
 uint32_t lastInteraction = 0;
 bool lightUnread = false;
 int startX, startY, lastX, lastY;
@@ -581,11 +585,36 @@ void drawGalleryArrows() {
 // (including a sealed envelope) may occupy the same pixels.
 bool homeWifiVisible = false;
 int lastWifiPhase = -1;
+bool showingNetwork = false;
+uint32_t networkShownAt = 0;
+
+void showNetworkName() {
+  // Read the associated AP, never a saved profile or a pending connection.
+  wifi_ap_record_t ap{};
+  const bool joined = WiFi.status() == WL_CONNECTED && esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
+  ap.ssid[32] = 0;
+  const char *name = joined ? reinterpret_cast<const char *>(ap.ssid) :
+                     wifiEnabled ? "Buscando Wi-Fi..." : "Sin conexion";
+  display.fillRoundRect(8, 5, 264, 31, 8, 0x2104);
+  display.setTextDatum(middle_center);
+  display.setTextSize(1);
+  display.setTextColor(0xffff);
+  display.setFont(&fonts::Font2);
+  if (display.textWidth(name) > 250) display.setFont(&fonts::Font0);
+  display.drawString(name, 140, 20);
+  showingNetwork = true;
+  networkShownAt = millis();
+}
 
 void updateHomeWifi() {
   if (!homeWifiVisible || asleep || screenOff || greetingKind || viewingGallery) return;
   const bool online = WiFi.status() == WL_CONNECTED;
   const int phase = online ? 4 : wifiEnabled ? int((millis() / 360) % 4) : 0;
+  if (showingNetwork && (millis() - networkShownAt >= 6000 ||
+      (lastWifiPhase == 4) != online)) {
+    display.fillRect(8, 5, 264, 31, 0x1082);
+    showingNetwork = false;
+  }
   if (phase == lastWifiPhase) return;
   lastWifiPhase = phase;
   constexpr int x = Width - 20, y = 21;
@@ -600,7 +629,7 @@ void updateHomeWifi() {
   display.endWrite();
 }
 
-bool drawGalleryPhoto(uint16_t index) {
+bool drawPhotoPixels(uint16_t index, int tile) {
   if (!galleryCount || index >= galleryCount) return false;
   auto file = LittleFS.open(GalleryFile, "r");
   if (!file || !file.seek(8 + static_cast<size_t>(index) * 8)) return false;
@@ -616,11 +645,36 @@ bool drawGalleryPhoto(uint16_t index) {
     free(buf);
     return false;
   }
+  const bool drawn = tile < 0 ? display.drawJpg(buf, size, 0, 0) :
+    display.drawJpg(buf, size, tile % 4 * 80, tile / 4 * 60, 80, 60, 0, 0, 0.25f, 0.25f);
+  free(buf);
+  return drawn;
+}
+
+void showGrid(int page) {
+  const int pages = (galleryCount + Tiles - 1) / Tiles;
+  if (!pages) return;
+  gridPage = (page + pages) % pages;
+  nextTile = 0;
   renderedDay = localDay();
   homeWifiVisible = false;
-  const bool drawn = display.drawJpg(buf, size, 0, 0);
-  free(buf);
-  if (!drawn) return false;
+  display.fillScreen(0x1082);
+  padButton(6, 193, 56, "<");
+  padButton(149, 193, 56, ">");
+  padButton(220, 193, 94, "Volver");
+  char counter[12];
+  snprintf(counter, sizeof(counter), "%d / %d", gridPage + 1, pages);
+  display.drawString(counter, 105, 210);
+}
+
+bool drawGalleryPhoto(uint16_t index) {
+  if (!drawPhotoPixels(index, -1)) return false;
+  gridPage = -1;
+  renderedDay = localDay();
+  homeWifiVisible = false;
+  display.fillRoundRect(143, 6, 34, 32, 8, 0x2104);
+  for (int i = 0; i < 4; i++)
+    display.fillRect(151 + (i % 2) * 10, 13 + (i / 2) * 10, 8, 8, 0xff75);
   if (index < 64 && (unreadPhotos & (1ULL << index)) && !asleep && !greetingKind) {
     unreadPhotos &= ~(1ULL << index);
     settings.putULong64("newPhotos", unreadPhotos);
@@ -638,14 +692,27 @@ bool drawGalleryPhoto(uint16_t index) {
 }
 
 void updateGallery() {
-  if (!isGalleryActive() || galleryCount < 2 || touchDown) return;
+  if (!isGalleryActive() || touchDown) return;
+  if (gridPage >= 0) {
+    // Decode at most one thumbnail between touch scans. Previewing a page
+    // never advances the slideshow or consumes unread photo notifications.
+    const int index = gridPage * Tiles + nextTile;
+    if (nextTile < Tiles && index < galleryCount) {
+      const int tile = nextTile++;
+      drawPhotoPixels(index, tile);
+      display.drawRect(tile % 4 * 80, tile / 4 * 60, 80, 60,
+                       index == galleryIndex ? 0xff75 : 0x1082);
+    }
+    return;
+  }
+  if (galleryCount < 2) return;
   if (static_cast<int32_t>(millis() - nextGallerySlide) < 0) return;
   galleryIndex = (galleryIndex + 1) % galleryCount;
   if (!drawGalleryPhoto(galleryIndex)) nextGallerySlide = millis() + 3000;
 }
 
 void updateHourglass() {
-  if (!isLockScreenVisible() || !hasActiveReunion()) return;
+  if (gridPage >= 0 || !isLockScreenVisible() || !hasActiveReunion()) return;
   const time_t now = time(nullptr);
   if (now > 1700000000 && now != lastCountdownSecond) {
     if (static_cast<int64_t>(now) >= reunionEpoch + 43200) {
@@ -664,6 +731,7 @@ void updateHourglass() {
 void landingScreen(const char *detail, bool showTitle, bool envelope, bool home) {
   renderedDay = localDay();
   const bool showReunion = hasActiveReunion();
+  showingNetwork = false;
   homeWifiVisible = home && !envelope;
   lastWifiPhase = -1;
   display.fillScreen(0x1082);
@@ -853,7 +921,8 @@ bool paintSlide(const char *reason) {
     return true;
   }
   if (viewingGallery && galleryCount > 0) {
-    drawGalleryPhoto(galleryIndex);
+    if (gridPage >= 0) showGrid(gridPage);
+    else drawGalleryPhoto(galleryIndex);
     return true;
   }
   if (viewingHome) {
@@ -953,6 +1022,7 @@ bool drawSavedFrame(bool chime) {
     slide = 0;
     viewingHome = false;
     viewingGallery = false;
+    gridPage = -1;
     lastInteraction = millis();
   }
   currentEtag = etag;
@@ -1036,6 +1106,29 @@ void handleGesture(int x, int y, int dx, int dy) {
     return;
   }
   const bool onHomeMenu = !greetingKind && !viewingGallery && (viewingHome || currentEtag.isEmpty());
+  const bool tap = abs(dx) <= 25 && abs(dy) <= 25;
+  if (onHomeMenu && homeWifiVisible && tap && x >= 274 && y < 48) {
+    if (showingNetwork) networkShownAt = millis() - 6000;
+    else showNetworkName();
+    return;
+  }
+  if (isGalleryActive() && gridPage >= 0) {
+    if (abs(dx) > 45 && abs(dx) > 2 * abs(dy)) showGrid(gridPage + (dx < 0 ? 1 : -1));
+    else if (tap && y < 180) {
+      int slot = y / 60 * 4 + x / 80;
+      int index = gridPage * Tiles + slot;
+      if (slot < nextTile && index < galleryCount && drawGalleryPhoto(index)) galleryIndex = index;
+    } else if (tap && y >= 184) {
+      if (x < 72) showGrid(gridPage - 1);
+      else if (x >= 214) drawGalleryPhoto(galleryIndex);
+      else if (x >= 140) showGrid(gridPage + 1);
+    }
+    return;
+  }
+  if (isGalleryActive() && tap && x >= 132 && x < 188 && y < 48) {
+    showGrid(galleryIndex / Tiles);
+    return;
+  }
   if (!onHomeMenu && !greetingKind && (viewingGallery || revealed) &&
       x < 72 && y < 48 && abs(dx) <= 25 && abs(dy) <= 25) {
     if (queued) return;
@@ -1293,7 +1386,7 @@ void sendDrawing() {
   networkWait.run([&] { status = http.POST(ink, sizeof(ink)); }, serviceDuringNetwork);
   if (status == 204 && LittleFS.remove(ReplyFile)) {
     queued = false;
-    if (!asleep && !greetingKind && (viewingGallery || (!viewingHome && revealed && !currentEtag.isEmpty()))) replyButton();
+    if (!asleep && !greetingKind && gridPage < 0 && (viewingGallery || (!viewingHome && revealed && !currentEtag.isEmpty()))) replyButton();
   }
 }
 
@@ -1484,13 +1577,15 @@ bool installGallery() {
   loadGalleryIndex();
   galleryHash = galleryDigest(GalleryFile);
   Serial.printf("GALLERY installed %u photos, %d bytes\n", galleryCount, expected);
+  if (!galleryCount) gridPage = -1;
   if (viewingGallery && !galleryCount) {
     viewingGallery = false;
     viewingHome = true;
     if (!greetingKind) landingScreen("", true);
   } else if (viewingGallery && !greetingKind) {
     if (unreadPhotos) galleryIndex = __builtin_ctzll(unreadPhotos);
-    drawGalleryPhoto(galleryIndex);
+    if (gridPage >= 0) showGrid(gridPage);
+    else drawGalleryPhoto(galleryIndex);
   }
   else if (homeWifiVisible) drawHomeButtons();
   return galleryCount == n && galleryHash == galleryWanted;
@@ -1712,6 +1807,7 @@ void readProvisioning() {
     LittleFS.remove(GalleryFile);
     galleryHash = galleryConfirmed = "";
     galleryCount = 0;
+    gridPage = -1;
     viewingGallery = false;
     if (isLockScreenVisible()) {
       if (!currentEtag.isEmpty()) paintSlide("gallery-cleared");
