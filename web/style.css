@@ -80,3 +80,13 @@ button { font: inherit; font-weight: 700; cursor: pointer; }
   .layout { grid-template-columns: 1fr; gap: 15px; }
   .preview { max-width: 460px; width: 100%; justify-self: center; }
 }
+
+#gallery-count, #gallery-space { color: var(--muted); font-weight: 400; }
+#gallery-sync { color: var(--wine); font-weight: 700; }
+#gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(94px, 1fr)); gap: 10px; max-height: 360px; overflow-y: auto; margin: 12px 0; }
+#gallery-grid div { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+#gallery-grid img { display: block; width: 100%; aspect-ratio: 4/3; }
+#gallery-grid button { width: 100%; margin: 0; border: 0; background: white; color: var(--wine); font-size: .79rem; }
+#gallery-save { background: var(--wine); color: white; border: 0; border-radius: 8px; }
+#gallery-reset { color: var(--wine); border: 1px solid var(--line); background: white; border-radius: 8px; }
+#gallery button:disabled { opacity: .5; cursor: default; }

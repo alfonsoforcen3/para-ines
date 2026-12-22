@@ -293,14 +293,87 @@ async function putLightMode(request, bucket) {
   return json({ mode });
 }
 
+const galleryKey = 'gallery/current';
+const galleryReceipt = 'gallery/installed';
+const galleryLimit = 320000;
+
+// PIG1: magic, count, format 1, (offset, length) table, stable photo IDs,
+// 16 random revision bytes, then contiguous baseline 320 × 240 JPEGs.
+function validPhoto(bytes) {
+  if (bytes.length < 128 || bytes.length > 32768 || bytes[0] !== 255 || bytes[1] !== 216 ||
+      bytes.at(-2) !== 255 || bytes.at(-1) !== 217) return false;
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  for (let i = 2; i + 10 < bytes.length && bytes[i] === 255;) {
+    const marker = bytes[i + 1], size = v.getUint16(i + 2);
+    if (size < 2 || i + 2 + size > bytes.length) return false;
+    if (marker === 192) return bytes[i + 4] === 8 && v.getUint16(i + 5) === 240 &&
+      v.getUint16(i + 7) === 320 && bytes[i + 9] === 3;
+    if (marker === 218 || marker === 194) return false;
+    i += 2 + size;
+  }
+  return false;
+}
+
+function galleryCount(bytes) {
+  if (!bytes || bytes.length < 24) return -1;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  const n = view.getUint16(4, true);
+  let offset = 24 + n * 12;
+  if (view.getUint32(0, true) !== 0x50494731 || view.getUint16(6, true) !== 1 ||
+      n > 64 || offset > bytes.length) return -1;
+  const ids = new Set();
+  for (let i = 0; i < n; i++) {
+    const id = view.getUint32(8 + 8 * n + 4 * i, true);
+    const length = view.getUint32(12 + i * 8, true);
+    if (!id || ids.has(id) || view.getUint32(8 + i * 8, true) !== offset ||
+        !validPhoto(bytes.subarray(offset, offset + length))) return -1;
+    ids.add(id);
+    offset += length;
+  }
+  return offset === bytes.length ? n : -1;
+}
+
+async function putGallery(request, bucket) {
+  if (request.headers.get('Content-Type') !== 'application/octet-stream') return reply(415);
+  const bytes = await readBody(request, galleryLimit);
+  const count = galleryCount(bytes);
+  if (count < 0) return json({error: 'Check the gallery size and JPEG format.'}, 400);
+  const old = await bucket.head(galleryKey);
+  const base = request.headers.get('X-Gallery-Base');
+  if (base !== (old?.customMetadata.hash || 'new')) return reply(409);
+  const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+    v => v.toString(16).padStart(2, '0')).join('');
+  const stored = await bucket.put(galleryKey, bytes, {
+    onlyIf: old ? { etagMatches: old.etag } : { etagDoesNotMatch: '*' },
+    customMetadata: {hash, count: String(count)},
+  });
+  return stored ? json({hash, count}, 201) : reply(409);
+}
+
+async function getGallery(bucket) {
+  const item = await bucket.get(galleryKey);
+  if (!item) return reply(204);
+  return new Response(item.body, { headers: {...noStore, 'X-Gallery': item.customMetadata.hash,
+    'Content-Length': String(item.size), 'Content-Type': 'application/octet-stream'} });
+}
+
+async function ackGallery(request, bucket) {
+  const hash = request.headers.get('X-Gallery');
+  const current = await bucket.head(galleryKey);
+  if (!current || current.customMetadata.hash !== hash) return reply(409);
+  await bucket.put(galleryReceipt, hash, {customMetadata:{hash}});
+  return reply(204);
+}
+
 async function getFrame(request, bucket) {
-  const [lightMode, clockHeaders, reunion] = await Promise.all([
-    getLightMode(bucket), timezoneHeaders(request, bucket), getReunion(bucket),
+  const [lightMode, clockHeaders, reunion, gallery] = await Promise.all([
+    getLightMode(bucket), timezoneHeaders(request, bucket), getReunion(bucket), bucket.head(galleryKey),
   ]);
   const lightHeaders = {
     'X-Light-Mode': lightMode,
     'X-Reunion-At': String(reunion.epoch),
     ...clockHeaders,
+    'X-Gallery': gallery?.customMetadata.hash || '',
   };
   const previousTag = request.headers.get('If-None-Match');
   if (previousTag) {
@@ -348,14 +421,16 @@ async function acknowledge(request, bucket, key) {
 }
 
 async function status(bucket) {
-  const [frame, receipt, opened, heart, lightMode, firmware, device, timezone, reunion] = await Promise.all([
+  const [frame, receipt, opened, heart, lightMode, firmware, device, timezone, reunion, gallery, installed] = await Promise.all([
     bucket.head(frameKey), bucket.head(receiptKey), bucket.head(openedKey), bucket.head(heartKey),
     getLightMode(bucket),
     bucket.head(firmwareKey), bucket.get(deviceKey),
     bucket.head(timezoneKey),
-    getReunion(bucket),
+    getReunion(bucket), bucket.head(galleryKey), bucket.head(galleryReceipt),
   ]);
   return json({
+    gallery: gallery ? {hash: gallery.customMetadata.hash, count: Number(gallery.customMetadata.count),
+      installed: installed?.customMetadata.hash === gallery.customMetadata.hash} : null,
     latest: frame ? frameHeaders(frame).ETag : null,
     displayed: receipt ? frameHeaders(receipt).ETag : null,
     opened: Boolean(frame && opened?.customMetadata.revision === frame.customMetadata.revision),
@@ -389,13 +464,16 @@ export default {
         'Set-Cookie': `${senderCookie}=${env.SENDER_TOKEN}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000`,
       });
     }
-    const sender = pathname === '/api/status' || pathname === '/api/presets' || method === 'PUT';
+    const sender = pathname === '/api/gallery-editor' || pathname === '/api/status' || pathname === '/api/presets' || method === 'PUT';
     const access = sender
       ? senderAuthorized(request, env.SENDER_TOKEN)
       : authorized(request, env.DEVICE_TOKEN);
     if (!access) {
       return reply(401, { 'WWW-Authenticate': 'Bearer' });
     }
+    if (pathname === '/api/gallery' && method === 'PUT') return putGallery(request, env.FRAMES);
+    if (pathname === '/api/gallery' && method === 'POST') return ackGallery(request, env.FRAMES);
+    if ((pathname === '/api/gallery' || pathname === '/api/gallery-editor') && method === 'GET') return getGallery(env.FRAMES);
     if (pathname === '/api/frame' && method === 'PUT') return putFrame(request, env.FRAMES);
     if (pathname === '/api/frame' && method === 'GET') return getFrame(request, env.FRAMES);
     if (pathname === '/api/status' && method === 'GET') return status(env.FRAMES);

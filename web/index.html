@@ -7,6 +7,7 @@
   <title>Para Inés</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/gif-reader.js" defer></script>
+  <script src="/gallery.js" defer></script>
   <script src="/sender.js" defer></script>
 </head>
 <body>
@@ -65,6 +66,20 @@
         <label class="chime"><input id="important" type="checkbox"> Important message (blinking red)</label>
         <button type="submit" id="send" disabled>Send to Inés <span aria-hidden="true">↗</span></button>
         <p id="message" role="status" aria-live="polite"></p>
+        <details id="gallery" class="firmware-settings">
+          <summary>Permanent gallery <span id="gallery-count"></span></summary>
+          <p>These photos stay on the display between messages and after a restart.</p>
+          <p id="gallery-sync" role="status"></p>
+          <label for="gallery-files">Add photos</label>
+          <input type="file" id="gallery-files" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" multiple disabled>
+          <div id="gallery-grid"></div>
+          <p id="gallery-space"></p>
+          <div class="light-controls">
+            <button type="button" id="gallery-save" disabled>Save to display</button>
+            <button type="button" id="gallery-reset">Reload</button>
+          </div>
+          <p id="gallery-feedback" role="status" aria-live="polite"></p>
+        </details>
         <div class="reunion-settings">
           <label for="reunion-date">Lock screen countdown (next time we see each other)</label>
           <div class="light-controls">

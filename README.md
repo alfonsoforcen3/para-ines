@@ -51,7 +51,13 @@ To stop the live services on the Mac Mini:
 
 The small fan in the top right of the black **Para Inés** home screen fills in gold while joining Wi-Fi and stays white when connected. A dim fan means Wi-Fi is inactive. It stays off messages, envelopes, greetings and the gallery. **Apagar** blanks the backlight while the display keeps checking for updates.
 
-The icon shows the local Wi-Fi connection. To verify the whole path, look for a recent **Wi-Fi** report in **Device software** and a **Displayed** receipt for your latest send. The relay holds just the latest message. Let each one arrive before sending another. Photo messages and captions use the same path as notes. The separate permanent gallery is loaded over USB and shares storage with incoming messages. If a large album stalls, send one photo at a time.
+The icon shows the local Wi-Fi connection. To verify the whole path, look for a recent **Wi-Fi** report in **Device software** and a **Displayed** receipt for your latest send. The relay holds just the latest message. Let each one arrive before sending another. Photo messages and captions use the same path as notes. The permanent gallery shares storage with incoming messages. If a large album stalls, send one photo at a time.
+
+### Permanent gallery
+
+Open **Permanent gallery** in the private sender. Use **Add photos** or **Remove**, review the thumbnails, then choose **Save to display**. **Discard edits** reloads the last uploaded gallery. Wait for **Saved on the display** before leaving. If the device is offline, the latest saved selection waits for it. Gallery changes are independent of **Send to Inés** and do not play a chime.
+
+The browser fits each new image into a 320 × 240 JPEG. The gallery holds up to 64 photos within 320,000 bytes. Keep your originals separately. A photo keeps its favorite when other photos are removed. A new upload of the same photo is a new entry. If a save stays queued after a large multi-photo message, send one small note or single photo and wait for its receipt to free staging space. Do not clear the gallery or reflash to fix a pending sync.
 
 Before leaving the display at a different address, provision the destination 2.4 GHz network and confirm a fresh Wi-Fi report there with the display on wall power. The board saves one network. Changing the password or network name without reprovisioning can leave the display unreachable.
 

@@ -73,3 +73,11 @@ Simulated touch coordinates exercised **Volver** on the physical board for an en
 - The display downloaded the release over Wi-Fi, changed from app0 to app1, restored its previous frame, reconnected and printed `UPDATE boot confirmed` after 30 seconds. The relay reported the matching version, Wi-Fi transport and no error. USB supplied power and serial diagnostics. No USB flash or USB frame transfer was used.
 - The sender's rendering and encoding functions produced a single captioned JPEG test frame with no envelope or sound. The production relay accepted it via the sender API. The physical board reported the expected FNV-1a checksum `3e6fa697`, a live LCD check of 4/4 and a matching display receipt.
 - Host-side checks covered the icon state transitions and suppressed drawing, relay round trips and rejection of a corrupted firmware image. No forced rollback, browser file picker, full album, gallery replacement or destination-network test was performed.
+
+
+## 2026-12-22 · Permanent gallery over Wi-Fi
+
+- The original display gallery contained 56 JPEGs. Backed up its 473,279-byte file privately before migration. Re-encoded copies at the original 320 × 240 resolution for safe staging.
+- Installed firmware 2026-12-22.2 over Wi-Fi. The 1,563,248-byte image passed SHA-256 verification and the new boot was confirmed. The private sender and relay were deployed from Sites commit 5f336d5e7ba78fbf0db3a840d5f7bc5eb05a956e.
+- The display retried a failed initial request, confirmed the 56-photo migration, confirmed 57 after a test addition via the sender API and 58 after a Chrome file-picker upload. Removed only the two test entries in Chrome. The sender and display both confirmed 56. All 56 compressed JPEGs, IDs and order matched the expected selection. The final gallery is 265,105 bytes.
+- A hardware reset loaded 56 photos before reconnecting. The device acknowledged the same gallery after reconnecting, without downloading it again. The separate message revision stayed unchanged. Tested on the current network. The destination Wi-Fi and individual slideshow rendering were not verified.

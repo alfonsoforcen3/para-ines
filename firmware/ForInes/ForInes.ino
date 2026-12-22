@@ -5,6 +5,8 @@
 #include <NetworkClientSecure.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <mbedtls/sha256.h>
+#include <HEXBuilder.h>
 #include <Update.h>
 #include <esp_ota_ops.h>
 #include "RelayRoots.h"
@@ -47,7 +49,7 @@ constexpr uint32_t GalleryMagic = 0x50494731; // "PIG1"
 constexpr uint32_t GalleryIntervalMs = 12000;
 constexpr int MaxGalleryBytes = 524288;
 constexpr uint32_t PollInterval = 5000;
-constexpr char FirmwareVersion[] = "para-ines/2026-12-22.1";
+constexpr char FirmwareVersion[] = "para-ines/2026-12-22.2";
 constexpr uint32_t FirmwarePollInterval = 60000;
 
 class Display : public lgfx::LGFX_Device {
@@ -1202,17 +1204,124 @@ bool commitFrame(const String &etag, int received) {
   return drawSavedFrame(etag != currentEtag);
 }
 
+String galleryHash, galleryWanted, galleryConfirmed;
+uint32_t nextGallerySync = 0;
+
+// Hash the saved bytes, including the directory and revision nonce.
+String galleryDigest(const char *path) {
+  auto f = LittleFS.open(path, "r");
+  if (!f || f.size() < 24 || f.size() > 320000) return "";
+  mbedtls_sha256_context ctx;
+  mbedtls_sha256_init(&ctx);
+  uint8_t bytes[512], digest[32];
+  bool ok = !mbedtls_sha256_starts(&ctx, 0);
+  while (ok && f.position() < f.size()) {
+    size_t n = f.read(bytes, sizeof(bytes));
+    ok = n && !mbedtls_sha256_update(&ctx, bytes, n);
+  }
+  ok = ok && !mbedtls_sha256_finish(&ctx, digest);
+  mbedtls_sha256_free(&ctx);
+  return ok ? HEXBuilder::bytes2hex(digest, 32) : String();
+}
+
+bool photoIds(const char *path, uint32_t *ids, uint16_t &count, bool legacy) {
+  auto f = LittleFS.open(path, "r");
+  uint32_t magic;
+  uint16_t format;
+  if (!f || f.read((uint8_t*)&magic, 4) != 4 || magic != GalleryMagic ||
+      f.read((uint8_t*)&count, 2) != 2 || count > 64 ||
+      f.read((uint8_t*)&format, 2) != 2) return false;
+  if (legacy && !format) {
+    for (int i = 0; i < count; ++i) ids[i] = i + 1;
+    return true;
+  }
+  if (format != 1) return false;
+  uint32_t pos = 24 + count * 12;
+  for (int i = 0; i < count; ++i) {
+    uint32_t entry[2];
+    if (f.read((uint8_t*)entry, 8) != 8 || entry[0] != pos ||
+        entry[1] < 128 || entry[1] > 32768) return false;
+    pos += entry[1];
+  }
+  return pos == f.size() && (!count || f.read((uint8_t*)ids, count * 4) == count * 4);
+}
+
+bool installGallery() {
+  NetworkClientSecure client;
+  HTTPClient http;
+  if (!connectRequest(http, client, "/api/gallery")) return false;
+  if (http.GET() != 200) return false;
+  const int expected = http.getSize();
+  LittleFS.remove(GalleryStagedFile);
+  if (expected < 24 || expected > 320000 ||
+      LittleFS.totalBytes() - LittleFS.usedBytes() < expected + 16384) {
+    Serial.println("GALLERY insufficient storage");
+    return false;
+  }
+  auto out = LittleFS.open(GalleryStagedFile, "w");
+  if (!out) return false;
+  const int received = http.writeToStream(&out);
+  out.close();
+  http.end();
+  uint32_t oldIds[64], ids[64];
+  uint16_t n, oldCount;
+  if (received != expected || galleryDigest(GalleryStagedFile) != galleryWanted ||
+      !photoIds(GalleryStagedFile, ids, n, false)) return false;
+  uint64_t favs = 0;
+  if (photoIds(GalleryFile, oldIds, oldCount, true)) {
+    for (int i = 0; i < n; ++i) {
+      for (int j = 0; j < oldCount; ++j) {
+        if (ids[i] == oldIds[j] && (galleryFavs & (1ULL << j))) favs |= 1ULL << i;
+      }
+    }
+  }
+  if (!LittleFS.rename(GalleryStagedFile, GalleryFile)) return false;
+  galleryFavs = favs;
+  settings.putULong64("galFavs", favs);
+  galleryIndex = 0;
+  loadGalleryIndex();
+  galleryHash = galleryDigest(GalleryFile);
+  Serial.printf("GALLERY installed %u photos, %d bytes\n", galleryCount, expected);
+  if (viewingGallery && !galleryCount) {
+    viewingGallery = false;
+    viewingHome = true;
+    if (!greetingKind) landingScreen("", true);
+  } else if (viewingGallery && !greetingKind) drawGalleryPhoto(0);
+  else if (homeWifiVisible) drawHomeButtons();
+  return galleryCount == n && galleryHash == galleryWanted;
+}
+
+void syncGallery() {
+  if (galleryWanted.length() != 64 || galleryConfirmed == galleryWanted ||
+      verifyingUpdate || (int32_t)(millis() - nextGallerySync) < 0) return;
+  nextGallerySync = millis() + 30000;
+  if (galleryHash != galleryWanted && !installGallery()) {
+    LittleFS.remove(GalleryStagedFile);
+    Serial.println("GALLERY retry");
+    return;
+  }
+  NetworkClientSecure client;
+  HTTPClient http;
+  if (!connectRequest(http, client, "/api/gallery")) return;
+  http.addHeader("X-Gallery", galleryHash);
+  if (http.POST(String("")) == 204) {
+    galleryConfirmed = galleryHash;
+    Serial.println("GALLERY confirmed");
+  }
+}
+
 void pollFrame() {
   NetworkClientSecure client;
   HTTPClient http;
   if (!connectRequest(http, client, "/api/frame")) return;
   if (!locationZone.isEmpty()) http.addHeader("X-Device-Timezone", locationZone);
-  const char *headers[] = {"ETag", "X-Light-Mode", "X-Timezone", "X-Timezone-Rule", "X-Reunion-At"};
-  http.collectHeaders(headers, 5);
+  const char *headers[] = {"ETag", "X-Light-Mode", "X-Timezone", "X-Timezone-Rule", "X-Reunion-At", "X-Gallery"};
+  http.collectHeaders(headers, 6);
   if (!currentEtag.isEmpty()) http.addHeader("If-None-Match", currentEtag);
 
   const int result = http.GET();
   if (result == 200 || result == 204 || result == 304) {
+    galleryWanted = http.header("X-Gallery");
     setLightMode(http.header("X-Light-Mode"));
     applyTimeZone(http.header("X-Timezone"), http.header("X-Timezone-Rule"));
     const String reunionHeader = http.header("X-Reunion-At");
@@ -1333,6 +1442,7 @@ void receiveUsbGallery(const String &line) {
     return;
   }
   galleryIndex = 0;
+  galleryHash = galleryConfirmed = "";
   loadGalleryIndex();
   if (isGalleryActive()) drawGalleryPhoto(galleryIndex);
   Serial.printf("GALLERY OK %u\n", galleryCount);
@@ -1389,6 +1499,7 @@ void readProvisioning() {
   }
   if (command == "GALLERY CLEAR") {
     LittleFS.remove(GalleryFile);
+    galleryHash = galleryConfirmed = "";
     galleryCount = 0;
     viewingGallery = false;
     if (isLockScreenVisible()) {
@@ -1596,7 +1707,12 @@ void setup() {
   display.reportController();
 
   // Never format the saved photos during an unconfirmed boot.
-  filesystemReady = LittleFS.begin(!verifyingUpdate);
+  filesystemReady = LittleFS.begin(false);
+  if (filesystemReady) {
+    LittleFS.remove(GalleryStagedFile);
+    LittleFS.remove(StagedFile);
+    galleryHash = galleryDigest(GalleryFile);
+  }
   loadGalleryIndex();
 #if !defined(FOR_INES_TEST_GESTURES)
   if (filesystemReady) {
@@ -1663,6 +1779,7 @@ void loop() {
     if (static_cast<int32_t>(millis() - nextLocationPoll) >= 0) locateTimeZone();
     // A stale acknowledgment cannot prevent the next fetch.
     pollFrame();
+    syncGallery();
     if (pendingAck) pendingAck = !receiptFinished(postReceipt("/api/displayed", currentEtag));
     if (!pendingOpened.isEmpty() && receiptFinished(postReceipt("/api/opened", pendingOpened))) {
       pendingOpened = "";

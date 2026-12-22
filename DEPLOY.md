@@ -133,3 +133,10 @@ Run from `/Users/alfonsoforcen/Documents/Codex/2026-11-18/rer`:
   work/serial-venv/bin/python work/ines-display/tools/board.py /dev/cu.usbserial-1460 reunion 2027-01-27T12:00+01:00
   work/serial-venv/bin/python work/ines-display/tools/board.py /dev/cu.usbserial-1460 reunion clear
   ```
+
+
+## Gallery maintenance
+
+Firmware 2026-12-22.2 and later uses the private relay as the source of truth. Open the private sender to edit the gallery. The editor sends the current revision with each save. A conflict requires a reload. Only the latest complete selection is retained. The ESP32 sees its SHA-256 in the frame poll, validates the staged file and directory, renames the file, checks the saved digest and acknowledges the matching revision. It retries failed transfers and rechecks the local digest after a reboot. The latest receipt describes a completed save, not live connectivity.
+
+Do not use the legacy USB gallery writer against a synchronized board. A new relay with no gallery requires a one-time import before editing. The format is documented in relay/worker.mjs. Never commit private photos, device backups or credentials. The firmware now mounts existing LittleFS storage without auto-formatting on errors. A factory-blank unit needs a prepared filesystem.
