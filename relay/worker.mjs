@@ -262,7 +262,53 @@ async function getFirmware(request, bucket) {
   } });
 }
 
-async function deviceStatus(request, bucket) {
+// The private sender can queue a pair of fallback SSIDs with a shared key.
+// Only the authenticated device receives the plaintext, over HTTPS.
+const networkKey = 'network/pending';
+async function profileKey(secret) {
+  const key = await crypto.subtle.digest('SHA-256', encoder.encode('network-v1:' + secret));
+  return crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+
+async function queueNetworks(request, env) {
+  if (request.headers.get('Content-Type') !== 'application/octet-stream') return reply(415);
+  const bytes = await readBody(request, 129);
+  if (!bytes || !env.DEVICE_TOKEN) return reply(400);
+  const parts = new TextDecoder().decode(bytes).split('\n');
+  if (parts.length !== 3 || parts.some(p => !/^[ -~]+$/.test(p)) ||
+      parts[0].length > 32 || parts[1].length > 32 || parts[0] === parts[1] ||
+      parts[2].length < 8 || parts[2].length > 63) return reply(400);
+  const revision = crypto.randomUUID().replaceAll('-', '');
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const clear = encoder.encode([revision, ...parts].join('\n'));
+  const encrypted = await crypto.subtle.encrypt({name:'AES-GCM', iv}, await profileKey(env.DEVICE_TOKEN), clear);
+  const payload = new Uint8Array(12 + encrypted.byteLength);
+  payload.set(iv);
+  payload.set(new Uint8Array(encrypted), 12);
+  const stored = await env.FRAMES.put(networkKey, payload, {
+    onlyIf: {etagDoesNotMatch:'*'}, customMetadata:{revision, expires:String(Date.now() + 1800000)},
+  });
+  return stored ? json({revision}, 201) : reply(409);
+}
+
+async function deliverNetworks(env, revision) {
+  const item = await env.FRAMES.get(networkKey);
+  if (!item) return reply(204);
+  if (revision === item.customMetadata.revision || Number(item.customMetadata.expires) <= Date.now()) {
+    await env.FRAMES.delete(networkKey);
+    return reply(204);
+  }
+  const bytes = new Uint8Array(await item.arrayBuffer());
+  const clear = await crypto.subtle.decrypt({name:'AES-GCM', iv:bytes.slice(0,12)},
+    await profileKey(env.DEVICE_TOKEN), bytes.slice(12));
+  return new Response(clear, {headers:{...noStore, 'Content-Type':'application/octet-stream',
+    'Content-Length':String(clear.byteLength)}});
+}
+
+async function deviceStatus(request, env) {
+  const bucket = env.FRAMES;
+  const revision = request.headers.get('X-Network-Revision');
+  if (revision !== null && !/^(none|[a-f0-9]{32})$/.test(revision)) return reply(400);
   if (request.headers.get('Content-Type') !== 'application/json') return reply(415);
   const bytes = await readBody(request, 256);
   let body;
@@ -279,9 +325,9 @@ async function deviceStatus(request, bucket) {
   await bucket.put(deviceKey, JSON.stringify({
     version: body.version, transport: body.transport, error: body.error,
     lastSeen: new Date().toISOString(),
-    timezone: body.timezone ?? null,
+    timezone: body.timezone ?? null, networkRevision: revision,
   }));
-  return reply(204);
+  return revision ? deliverNetworks(env, revision) : reply(204);
 }
 
 async function putLightMode(request, bucket) {
@@ -421,15 +467,62 @@ async function acknowledge(request, bucket, key) {
   return reply(receipt ? 204 : 503);
 }
 
+const inboxKey = 'drawings/latest';
+
+// The one display drains its durable outbox in order. The random ID stays
+// unchanged across retries, even when the previous HTTP response was lost.
+async function receiveDrawing(request, bucket) {
+  if (request.headers.get('Content-Type') !== 'application/octet-stream') return reply(415);
+  const bytes = await readBody(request, 7688);
+  if (bytes?.length !== 7688 || !bytes.subarray(8).some(Boolean)) return reply(400);
+  const id = Array.from(bytes.subarray(0, 8), b => b.toString(16).padStart(2, '0')).join('');
+  const head = await bucket.head(inboxKey);
+  const previous = head?.customMetadata.id || '';
+  if (id === previous) return reply(204);
+  const key = 'drawings/' + id;
+  const meta = {id, previous, time:new Date().toISOString()};
+  const stored = await bucket.put(key, bytes.slice(8), {
+    onlyIf: {etagDoesNotMatch:'*'}, customMetadata:meta,
+  });
+  const saved = stored ? meta : (await bucket.head(key))?.customMetadata;
+  if (!saved) return reply(503);
+  if (saved.previous !== previous) return reply(204);
+  const ok = await bucket.put(inboxKey, id, {
+    onlyIf:head ? {etagMatches:head.etag} : {etagDoesNotMatch:'*'}, customMetadata:saved,
+  });
+  return reply(ok ? 204 : 503);
+}
+
+async function readDrawing(request, bucket) {
+  const id = new URL(request.url).searchParams.get('id');
+  if (!/^[0-9a-f]{16}$/.test(id)) return reply(400);
+  const obj = await bucket.get('drawings/' + id);
+  if (!obj) return reply(404);
+  return new Response(obj.body, {headers:{...noStore, 'Content-Type':'application/octet-stream',
+    'X-Previous':obj.customMetadata.previous, 'X-Drawn-At':obj.customMetadata.time}});
+}
+
+// Renew the unread state without re-rendering the original frame.
+async function renewFrame(request, bucket) {
+  const old = await bucket.get(frameKey);
+  if (!old || request.headers.get('If-Match') !== frameHeaders(old).ETag) return reply(409);
+  const revision = 'amber-' + crypto.randomUUID();
+  const updated = await bucket.put(frameKey, await old.arrayBuffer(), {
+    onlyIf:{etagMatches:old.etag}, customMetadata:{...old.customMetadata, revision},
+  });
+  return updated ? json({etag:frameHeaders(updated).ETag}, 201) : reply(409);
+}
+
 async function status(bucket) {
-  const [frame, receipt, opened, heart, lightMode, firmware, device, timezone, reunion, gallery, installed] = await Promise.all([
+  const [frame, receipt, opened, heart, lightMode, firmware, device, timezone, reunion, gallery, installed, inbox] = await Promise.all([
     bucket.head(frameKey), bucket.head(receiptKey), bucket.head(openedKey), bucket.head(heartKey),
     getLightMode(bucket),
     bucket.head(firmwareKey), bucket.get(deviceKey),
     bucket.head(timezoneKey),
-    getReunion(bucket), bucket.head(galleryKey), bucket.head(galleryReceipt),
+    getReunion(bucket), bucket.head(galleryKey), bucket.head(galleryReceipt), bucket.head(inboxKey),
   ]);
   return json({
+    drawing: inbox?.customMetadata.id || null,
     gallery: gallery ? {hash: gallery.customMetadata.hash, count: Number(gallery.customMetadata.count),
       installed: installed?.customMetadata.hash === gallery.customMetadata.hash} : null,
     latest: frame ? frameHeaders(frame).ETag : null,
@@ -465,13 +558,16 @@ export default {
         'Set-Cookie': `${senderCookie}=${env.SENDER_TOKEN}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000`,
       });
     }
-    const sender = pathname === '/api/gallery-editor' || pathname === '/api/status' || pathname === '/api/presets' || method === 'PUT';
+    const sender = pathname === '/api/drawings' || pathname === '/api/gallery-editor' || pathname === '/api/status' || pathname === '/api/presets' || method === 'PUT';
     const access = sender
       ? senderAuthorized(request, env.SENDER_TOKEN)
       : authorized(request, env.DEVICE_TOKEN);
     if (!access) {
       return reply(401, { 'WWW-Authenticate': 'Bearer' });
     }
+    if (pathname === '/api/drawing' && method === 'POST') return receiveDrawing(request, env.FRAMES);
+    if (pathname === '/api/drawings' && method === 'GET') return readDrawing(request, env.FRAMES);
+    if (pathname === '/api/renew' && method === 'PUT') return renewFrame(request, env.FRAMES);
     if (pathname === '/api/gallery' && method === 'PUT') return putGallery(request, env.FRAMES);
     if (pathname === '/api/gallery' && method === 'POST') return ackGallery(request, env.FRAMES);
     if ((pathname === '/api/gallery' || pathname === '/api/gallery-editor') && method === 'GET') return getGallery(env.FRAMES);
@@ -483,7 +579,8 @@ export default {
     if (pathname === '/api/timezone' && method === 'PUT') return putTimezone(request, env.FRAMES);
     if (pathname === '/api/firmware' && method === 'PUT') return putFirmware(request, env.FRAMES);
     if (pathname === '/api/firmware' && method === 'GET') return getFirmware(request, env.FRAMES);
-    if (pathname === '/api/device' && method === 'POST') return deviceStatus(request, env.FRAMES);
+    if (pathname === '/api/networks' && method === 'PUT') return queueNetworks(request, env);
+    if (pathname === '/api/device' && method === 'POST') return deviceStatus(request, env);
     if (pathname === '/api/presets' && (method === 'GET' || method === 'POST')) return presets(request, env.FRAMES);
     if (pathname === '/api/displayed' && method === 'POST') return acknowledge(request, env.FRAMES, receiptKey);
     if (pathname === '/api/opened' && method === 'POST') return acknowledge(request, env.FRAMES, openedKey);

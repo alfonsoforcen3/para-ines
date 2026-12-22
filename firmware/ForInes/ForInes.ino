@@ -54,7 +54,7 @@ constexpr uint32_t GalleryMagic = 0x50494731; // "PIG1"
 constexpr uint32_t GalleryIntervalMs = 12000;
 constexpr int MaxGalleryBytes = 524288;
 constexpr uint32_t PollInterval = 5000;
-constexpr char FirmwareVersion[] = "para-ines/2026-12-22.4";
+constexpr char FirmwareVersion[] = "para-ines/2026-12-22.7";
 constexpr uint32_t FirmwarePollInterval = 60000;
 
 class Display : public lgfx::LGFX_Device {
@@ -152,6 +152,18 @@ bool pendingAck = false;
 uint32_t nextPoll = 0;
 uint32_t retryWifiAt = 0;
 bool wifiEnabled = false;
+uint8_t wifiSlot = 0;
+
+// One NVS entry makes replacing the two fallback profiles atomic. The USB
+// primary is independent and remains usable even after a broken download.
+String fallbackProfiles;
+bool validProfiles(const String &data) {
+  const int a = data.indexOf('\n', 33), b = data.indexOf('\n', a + 1);
+  return data.length() <= 162 && data.indexOf('\n') == 32 &&
+    a >= 34 && a <= 65 && b > a + 1 && b <= a + 33 &&
+    data.length() >= b + 9 && data.length() <= b + 64 &&
+    data.indexOf('\n', b + 1) == -1;
+}
 uint32_t nextFirmwarePoll = 0;
 String firmwareError;
 String rejectedFirmware;
@@ -228,7 +240,8 @@ void updateTrafficLight() {
   const char *state = "off";
   if (now > 1700000000 && hour >= 8 && hour < 22) {
     if (lightMode == "auto") {
-      if (lightUnread && (options & ImportantFlag)) state = "blink";
+      if (lightUnread && currentEtag.startsWith("\"amber-")) state = "amber";
+      else if (lightUnread && (options & ImportantFlag)) state = "blink";
       else if (lightUnread || unreadPhotos) state = "green";
     } else if (lightMode == "amber" || lightMode == "green" || lightMode == "red" || lightMode == "blink") {
       state = lightMode.c_str();
@@ -452,6 +465,64 @@ void drawYellowHeart(int cx, int cy) {
   display.fillCircle(cx - 6, cy - 5, 2, Gloss);
 }
 
+constexpr char ReplyFile[] = "/reply.bin";
+constexpr int PadHeight = 192;
+uint8_t ink[8 + Width * PadHeight / 8];
+bool drawing = false, queued = false, hasInk = false;
+
+void padButton(int x, int y, int w, const char *label) {
+  display.fillRoundRect(x, y, w, 34, 8, 0x590b);
+  display.setTextColor(0xffff);
+  display.setTextDatum(middle_center);
+  display.setTextSize(1);
+  display.setFont(&fonts::Font2);
+  display.drawString(label, x + w / 2, y + 17);
+}
+
+void replyButton() {
+  padButton(5, 6, 62, queued ? "En cola" : "Reply");
+}
+
+void blankPad() {
+  memset(ink, 0, sizeof(ink));
+  hasInk = false;
+  display.fillRect(0, 0, Width, PadHeight, 0xffff);
+}
+
+void inkLine(int x, int y, int toX, int toY) {
+  int steps = max(abs(x - toX), abs(y - toY));
+  for (int i = 0; i <= steps; i++) {
+    int cx = x + (toX - x) * i / max(1, steps);
+    int cy = y + (toY - y) * i / max(1, steps);
+    for (int v = max(0, cy - 1); v <= min(PadHeight - 1, cy + 1); v++)
+      for (int u = max(0, cx - 1); u <= min(Width - 1, cx + 1); u++)
+        ink[8 + v * 40 + u / 8] |= 128 >> (u % 8);
+    display.fillRect(cx - 1, cy - 1, 3, 3, 0x2104);
+  }
+  hasInk = true;
+}
+
+void padAction(int x, int y) {
+  if (y < PadHeight || abs(x - lastX) > 28 || abs(y - lastY) > 28) return;
+  if (x >= 105 && x < 215) { blankPad(); return; }
+  if (x >= 215) {
+    if (!hasInk) return;
+    esp_fill_random(ink, 8);
+    auto f = LittleFS.open("/reply.tmp", "w");
+    bool ok = f && f.write(ink, sizeof(ink)) == sizeof(ink);
+    f.close();
+    if (!ok || !LittleFS.rename("/reply.tmp", ReplyFile)) {
+      padButton(218, 199, 96, "Reintentar");
+      return;
+    }
+    queued = true;
+    nextPoll = 0;
+  }
+  drawing = false;
+  if (!currentEtag.isEmpty() || viewingGallery) paintSlide("pad");
+  else landingScreen("", true);
+}
+
 void drawHomeButtons() {
   constexpr int BtnY = 194, BtnH = 34, BtnW = 92;
   const int xs[3] = {10, 114, 218};
@@ -464,12 +535,12 @@ void drawHomeButtons() {
     display.fillRoundRect(xs[i], BtnY, BtnW, BtnH, 9, enabled[i] ? 0x2104 : 0x18c3);
     display.drawRoundRect(xs[i], BtnY, BtnW, BtnH, 9, enabled[i] ? 0x8a52 : 0x4208);
     display.setTextColor(enabled[i] ? 0xff75 : 0x738e);
-    const bool badge = i == 1 && unreadPhotos;
-    display.drawString(labels[i], xs[i] + BtnW / 2 - (badge ? 12 : 0), BtnY + BtnH / 2);
+    const bool badge = (i == 1 && unreadPhotos) || (i == 2 && lightUnread);
+    display.drawString(i == 2 && badge ? "Mensaje" : labels[i], xs[i] + BtnW / 2 - (badge ? 12 : 0), BtnY + BtnH / 2);
     if (badge) {
-      display.fillRoundRect(xs[i] + 61, BtnY + 7, 25, 20, 9, 0x5e72);
+      display.fillRoundRect(xs[i] + 61, BtnY + 7, 25, 20, 9, i == 2 ? 0xfda0 : 0x5e72);
       display.setTextColor(0x1082);
-      display.drawNumber(__builtin_popcountll(unreadPhotos), xs[i] + 73, BtnY + 17);
+      display.drawNumber(i == 2 ? 1 : __builtin_popcountll(unreadPhotos), xs[i] + 73, BtnY + 17);
     }
   }
 }
@@ -555,6 +626,7 @@ bool drawGalleryPhoto(uint16_t index) {
     settings.putULong64("newPhotos", unreadPhotos);
   }
   if (hasActiveReunion()) drawReunionBanner();
+  replyButton();
   drawGalleryArrows();
   drawGalleryHeart();
   drawScreenOffButton();
@@ -738,16 +810,18 @@ long localDay(time_t now) {
 }
 
 void drawControls() {
+  if (drawing) return;
+  replyButton();
   if (targetDay && renderedDay >= 0) {
     char label[32];
     const long days = static_cast<long>(targetDay) - renderedDay;
     if (days > 1) snprintf(label, sizeof(label), "Faltan %ld dias", days);
     else snprintf(label, sizeof(label), "%s", days == 1 ? "Falta 1 dia" : days == 0 ? "Es hoy" : "Ya paso");
-    display.fillRoundRect(12, 12, 123, 28, 8, 0x2104);
+    display.fillRoundRect(71, 12, 123, 28, 8, 0x2104);
     display.setTextColor(0xffff);
     display.setTextDatum(middle_center);
     display.setFont(&fonts::Font2);
-    display.drawString(label, 73, 26);
+    display.drawString(label, 132, 26);
   }
   display.fillRoundRect(260, 10, 48, 42, 12, 0x590b);
   const bool sent = lastHeart == currentEtag;
@@ -757,11 +831,11 @@ void drawControls() {
   display.fillTriangle(273, 28, 295, 28, 284, 40, heart);
 
   if (slideCount > 1 && !(options & AnimationFlag)) {
-    display.fillRoundRect(142, 12, 36, 23, 7, 0x2104);
+    display.fillRoundRect(200, 12, 36, 23, 7, 0x2104);
     display.setTextColor(0xffff);
     display.setTextDatum(middle_center);
     display.setFont(&fonts::Font2);
-    display.drawString(String(slide + 1) + "/" + String(slideCount), 160, 24);
+    display.drawString(String(slide + 1) + "/" + String(slideCount), 218, 24);
   }
   display.fillRoundRect(BackButtonX, BackButtonY, BackButtonWidth, BackButtonHeight, 5, 0x2104);
   display.setTextColor(0xffff);
@@ -772,6 +846,7 @@ void drawControls() {
 }
 
 bool paintSlide(const char *reason) {
+  if (drawing) return true;
   renderedDay = localDay();
   if (greetingKind) {
     drawGreeting();
@@ -883,9 +958,13 @@ bool drawSavedFrame(bool chime) {
   currentEtag = etag;
   const bool savedOpen = (options & 1) && settings.getString("revealed") == etag;
   revealed = !(options & 1) || savedOpen;
-  if (!paintSlide(chime ? "live" : "restored")) return false;
   lightUnread = !savedOpen &&
     ((options & EnvelopeFlag) || settings.getString("lightRead", "") != etag);
+  if (changed && etag.startsWith("\"amber-")) {
+    viewingHome = true;
+    screenOff = false;
+  }
+  if (!paintSlide(chime ? "live" : "restored")) return false;
   if (changed && savedOpen) pendingOpened = etag;
   updateScreenTime();
   if (chime && chimeFlag == 1 && !asleep) playChime();
@@ -957,6 +1036,17 @@ void handleGesture(int x, int y, int dx, int dy) {
     return;
   }
   const bool onHomeMenu = !greetingKind && !viewingGallery && (viewingHome || currentEtag.isEmpty());
+  if (!onHomeMenu && !greetingKind && (viewingGallery || revealed) &&
+      x < 72 && y < 48 && abs(dx) <= 25 && abs(dy) <= 25) {
+    if (queued) return;
+    drawing = true;
+    display.fillScreen(0x2104);
+    blankPad();
+    padButton(6, 199, 96, "Volver");
+    padButton(112, 199, 96, "Borrar");
+    padButton(218, 199, 96, "Enviar");
+    return;
+  }
   if (!onHomeMenu && abs(dx) <= 25 && abs(dy) <= 25 && x >= 0 && x <= 51 && y >= BackButtonY - 5) {
     screenOff = true;
     updateScreenTime();
@@ -1026,6 +1116,7 @@ void handleGesture(int x, int y, int dx, int dy) {
         viewingHome = false;
         viewingGallery = false;
         if (!paintSlide("reopen")) viewingHome = true;
+        else if (revealed) markLightRead();
       }
     }
     return;
@@ -1056,7 +1147,11 @@ void handleGesture(int x, int y, int dx, int dy) {
 
 void readTouch() {
   uint16_t x, y;
-  if (display.getTouch(&x, &y)) {
+  if (display.getTouch(&x, &y) && x < Width && y < Height) {
+    if (drawing && y < PadHeight && (!touchDown || startY < PadHeight)) {
+      if (touchDown && lastY < PadHeight) inkLine(lastX, lastY, x, y);
+      else inkLine(x, y, x, y);
+    }
     if (!touchDown) {
       startX = x;
       startY = y;
@@ -1067,7 +1162,8 @@ void readTouch() {
     lastY = y;
   } else if (touchDown) {
     touchDown = false;
-    handleGesture(startX, startY, lastX - startX, lastY - startY);
+    if (drawing) padAction(startX, startY);
+    else handleGesture(startX, startY, lastX - startX, lastY - startY);
   }
 }
 
@@ -1090,6 +1186,7 @@ void serviceDisplay() {
   if (lastTouchScan) maxScanGap = max(maxScanGap, now - lastTouchScan);
   lastTouchScan = now;
   readTouch();
+  if (drawing) { updateTrafficLight(); return; }
   updateScreenTime();
   updateIdleHome();
   updateGallery();
@@ -1183,11 +1280,29 @@ bool receiptFinished(int result) {
   return (result >= 200 && result < 300) || result == 409;
 }
 
+void sendDrawing() {
+  if (!queued || drawing) return;
+  auto f = LittleFS.open(ReplyFile, "r");
+  if (!f || f.size() != sizeof(ink) || f.read(ink, sizeof(ink)) != sizeof(ink)) return;
+  f.close();
+  NetworkClientSecure client;
+  HTTPClient http;
+  if (!connectRequest(http, client, "/api/drawing")) return;
+  http.addHeader("Content-Type", "application/octet-stream");
+  int status;
+  networkWait.run([&] { status = http.POST(ink, sizeof(ink)); }, serviceDuringNetwork);
+  if (status == 204 && LittleFS.remove(ReplyFile)) {
+    queued = false;
+    if (!asleep && !greetingKind && (viewingGallery || (!viewingHome && revealed && !currentEtag.isEmpty()))) replyButton();
+  }
+}
+
 void reportDevice() {
   NetworkClientSecure client;
   HTTPClient http;
   if (!connectRequest(http, client, "/api/device")) return;
   http.addHeader("Content-Type", "application/json");
+  http.addHeader("X-Network-Revision", fallbackProfiles.isEmpty() ? "none" : fallbackProfiles.substring(0, 32));
   // Aggregate timing only, never touch coordinates or content.
   http.addHeader("X-Display-Scans", String(networkScans));
   http.addHeader("X-Display-Max-Gap-Ms", String(maxScanGap));
@@ -1195,6 +1310,17 @@ void reportDevice() {
   const int result = sendBody(http, String("{\"version\":\"") + FirmwareVersion +
     "\",\"transport\":\"wifi\",\"timezone\":\"" + timeZone +
     "\",\"error\":\"" + firmwareError + "\"}");
+  if (result == 200 && http.getSize() > 0 && http.getSize() <= 162) {
+    String data;
+    networkWait.run([&] { data = http.getString(); }, serviceDuringNetwork);
+    if (data.length() == http.getSize() && validProfiles(data) &&
+        settings.putString("fallback", data) && settings.getString("fallback") == data) {
+      fallbackProfiles = data;
+      // Report only the opaque revision after reading back the whole value.
+      http.end();
+      return;
+    }
+  }
   if (result == 204) {
     reportedOverWifi = true;
     confirmFirmware();
@@ -1223,6 +1349,7 @@ void pollFirmware() {
   }
   if (version == FirmwareVersion) return;
   if (version == rejectedFirmware) return;
+  if (drawing) return;
   if (!Update.begin(size) || !Update.setSHA256(sha256.c_str())) {
     Update.abort();
     firmwareError = "Cannot prepare update";
@@ -1333,7 +1460,7 @@ bool installGallery() {
   http.end();
   uint32_t oldIds[64], ids[64];
   uint16_t n, oldCount;
-  if (received != expected || galleryDigest(GalleryStagedFile) != galleryWanted ||
+  if (drawing || received != expected || galleryDigest(GalleryStagedFile) != galleryWanted ||
       !photoIds(GalleryStagedFile, ids, n, false)) return false;
   uint64_t favs = 0, pending = 0;
   if (photoIds(GalleryFile, oldIds, oldCount, true)) {
@@ -1392,6 +1519,10 @@ void pollFrame() {
   NetworkClientSecure client;
   HTTPClient http;
   if (!connectRequest(http, client, "/api/frame")) return;
+  if (currentEtag.startsWith("\"amber-") && lightUnread && viewingHome &&
+      !asleep && !greetingKind && homeWifiVisible && digitalRead(LightAmberPin) == HIGH) {
+    http.addHeader("X-Display-State", hasActiveReunion() ? "home-unread-amber-timer" : "home-unread-amber");
+  }
   if (!locationZone.isEmpty()) http.addHeader("X-Device-Timezone", locationZone);
   const char *headers[] = {"ETag", "X-Light-Mode", "X-Timezone", "X-Timezone-Rule", "X-Reunion-At", "X-Gallery"};
   http.collectHeaders(headers, 6);
@@ -1408,10 +1539,10 @@ void pollFrame() {
       const long long parsed = strtoll(reunionHeader.c_str(), &end, 10);
       if (end && *end == '\0') setReunionEpoch(static_cast<int64_t>(parsed));
     }
-    updateScreenTime();
+    if (!drawing) updateScreenTime();
   }
   if (result == 204 || result == 304) return;
-  if (result != 200 || !validFrameSize(http.getSize())) {
+  if (drawing || result != 200 || !validFrameSize(http.getSize())) {
     Serial.printf("GET HTTP %d, length %d\n", result, http.getSize());
     return;
   }
@@ -1430,7 +1561,8 @@ void pollFrame() {
     Serial.println("FRAME staging incomplete");
     return;
   }
-  pendingAck = commitFrame(etag, received);
+  if (!drawing) pendingAck = commitFrame(etag, received);
+  else LittleFS.remove(StagedFile);
 }
 
 void receiveUsbFrame(const String &line) {
@@ -1477,11 +1609,12 @@ void receiveUsbFrame(const String &line) {
 }
 
 void joinNetwork(const String &ssid, const String &password) {
+  WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.begin(ssid.c_str(), password.c_str());
   wifiEnabled = true;
-  retryWifiAt = millis() + 30000;
+  retryWifiAt = millis() + 15000;
   nextPoll = 0;
 }
 
@@ -1809,7 +1942,10 @@ void setup() {
   dacWrite(Speaker, 128);
   configTzTime(timeZoneRule.c_str(), "time.cloudflare.com", "pool.ntp.org");
 
+  queued = filesystemReady && LittleFS.exists(ReplyFile);
   networkWait.begin();
+  fallbackProfiles = settings.getString("fallback", "");
+  if (!validProfiles(fallbackProfiles)) fallbackProfiles = "";
   const String ssid = settings.getString("ssid");
   if (!ssid.isEmpty() && !relay.isEmpty() && !deviceKey.isEmpty()) {
     joinNetwork(ssid, settings.getString("pass"));
@@ -1834,22 +1970,37 @@ void loop() {
   if (connected != wasConnected) {
     Serial.println(connected ? "WIFI connected" : "WIFI disconnected");
     wasConnected = connected;
+    if (!connected) retryWifiAt = millis() + 15000;
     if (connected) {
       nextLocationPoll = 0;
       nextPoll = nextFirmwarePoll = millis();
     }
   }
   if (wifiEnabled && !connected && static_cast<int32_t>(millis() - retryWifiAt) >= 0) {
-    WiFi.reconnect();
-    retryWifiAt = millis() + 30000;
+    if (fallbackProfiles.isEmpty()) {
+      WiFi.reconnect();
+      retryWifiAt = millis() + 30000;
+    } else {
+      WiFi.setAutoReconnect(false);
+      WiFi.disconnect();
+      wifiSlot = (wifiSlot + 1) % 3;
+      if (!wifiSlot) joinNetwork(settings.getString("ssid"), settings.getString("pass"));
+      else {
+        const int a = fallbackProfiles.indexOf('\n', 33);
+        const int b = fallbackProfiles.indexOf('\n', a + 1);
+        joinNetwork(wifiSlot == 1 ? fallbackProfiles.substring(33, a) :
+                    fallbackProfiles.substring(a + 1, b), fallbackProfiles.substring(b + 1));
+      }
+    }
   }
 
-  if (filesystemReady && !relay.isEmpty() && connected && time(nullptr) > 1700000000 &&
+  if (!drawing && filesystemReady && !relay.isEmpty() && connected && time(nullptr) > 1700000000 &&
       static_cast<int32_t>(millis() - nextPoll) >= 0) {
     if (static_cast<int32_t>(millis() - nextLocationPoll) >= 0) locateTimeZone();
     // A stale acknowledgment cannot prevent the next fetch.
-    pollFrame();
-    syncGallery();
+    sendDrawing();
+    if (!drawing) pollFrame();
+    if (!drawing) syncGallery();
     if (pendingAck) pendingAck = !receiptFinished(postReceipt("/api/displayed", currentEtag));
     if (!pendingOpened.isEmpty() && receiptFinished(postReceipt("/api/opened", pendingOpened))) {
       pendingOpened = "";
@@ -1862,7 +2013,7 @@ void loop() {
   }
   if (!relay.isEmpty() && connected && time(nullptr) > 1700000000 &&
       static_cast<int32_t>(millis() - nextFirmwarePoll) >= 0) {
-    if (!verifyingUpdate) pollFirmware();
+    if (!verifyingUpdate && !drawing) pollFirmware();
     reportDevice();
     nextFirmwarePoll = millis() + (firmwareError.isEmpty() ? FirmwarePollInterval : 300000);
   }

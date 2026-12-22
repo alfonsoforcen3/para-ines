@@ -55,15 +55,23 @@ The icon shows the local Wi-Fi connection. To verify the whole path, look for a 
 
 The lock-screen countdown uses the local time of the browser that saves it. It appears on the home screen and sealed envelopes. Use **Volver** to leave an open note and see the timer. A relay without a configured countdown preserves the device’s existing timer. Only an explicit clear sends a zero timestamp.
 
+### Handwritten replies
+
+While looking at a gallery photo or an opened message, tap **Reply** opposite the heart. Draw on the white area with a finger or a blunt touchscreen stylus. **Borrar** clears the page, **Volver** discards it and **Enviar** saves it for delivery. The display waits to install new content while the pad is open. An unsent draft lives in memory. After tapping **Enviar**, the display keeps one sketch in flash, shows **En cola** and retries until the relay acknowledges it. **Reply** becomes available again after delivery.
+
+In the private sender, open **Drawings from Inés** to read the latest reply and browse back with **Previous drawing**. Choose **Enable browser alerts** once per browser and keep the tab open. Suspended tabs may show a late alert. Read markers are local to the browser. The sender retains drawing history privately and never puts the drawing in an alert.
+
+The message button has a **1** badge for an unread note. A renewed welcome uses amber in Automatic mode during the normal daytime light schedule. Opening it clears its alert. The gallery's green count remains independent.
+
 ### Permanent gallery
 
 Open **Permanent gallery** in the private sender. Use **Add photos** or **Remove**, review the thumbnails, then choose **Save to display**. **Discard edits** reloads the last uploaded gallery. Wait for **Saved on the display** before leaving. If the device is offline, the latest saved selection waits for it. Gallery changes are independent of **Send to Inés** and do not play a chime.
 
 On the black home screen, **Fotos** shows a green count of new gallery photos. Tap it to open the first unseen photo. A photo counts as seen once drawn while awake, including during automatic slides. The count survives restarts. Automatic lighting shows green for unread photos or messages during daytime, with blinking red taking priority for important unread messages.
 
-The browser fits each new image into a 320 × 240 JPEG. The gallery holds up to 64 photos within 320,000 bytes. Keep your originals separately. A photo keeps its favorite when other photos are removed. A new upload of the same photo is a new entry. If a save stays queued after a large multi-photo message, send one small note or single photo and wait for its receipt to free staging space. Do not clear the gallery or reflash to fix a pending sync.
+The browser uses a 640 × 480 intermediate canvas for stills, then sharpens edges at the native 320 × 240 resolution. Gallery JPEG quality adapts to the available space and batch size. The gallery holds up to 64 photos within 320,000 bytes. Keep your originals separately. A photo keeps its favorite when other photos are removed. A new upload of the same photo is a new entry. If a save stays queued after a large multi-photo message, send one small note or single photo and wait for its receipt to free staging space. Do not clear the gallery or reflash to fix a pending sync.
 
-Before leaving the display at a different address, provision the destination 2.4 GHz network and confirm a fresh Wi-Fi report there with the display on wall power. The board saves one network. Changing the password or network name without reprovisioning can leave the display unreachable.
+Before leaving the display at a different address, provision the destination 2.4 GHz network and confirm a fresh Wi-Fi report there with the display on wall power. The board keeps its original Wi-Fi profile and can store two fallback names with a shared password. It tries each in turn when disconnected. This model only sees 2.4 GHz. Provision new profiles before moving out of range of the last working network.
 
 The deployed private Site already provides a stable HTTPS URL. For an optional separate self-hosted Cloudflare Worker, use a named Workers deployment. In an authenticated Cloudflare account, create a private R2 bucket named ines-display, or update bucket_name in wrangler.toml to match a private bucket. From the project directory:
 

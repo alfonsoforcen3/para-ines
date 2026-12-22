@@ -29,7 +29,7 @@ function unpackGallery(buffer) {
   }));
 }
 
-async function galleryPhoto(file) {
+async function galleryPhoto(file, budget) {
   const image = await decodePhoto(file);
   const canvas = document.createElement('canvas');
   canvas.width = 320;
@@ -39,15 +39,15 @@ async function galleryPhoto(file) {
   ctx.fillRect(0, 0, 320, 240);
   const scale = Math.min(320 / image.naturalWidth, 240 / image.naturalHeight);
   const w = image.naturalWidth * scale, h = image.naturalHeight * scale;
-  ctx.drawImage(image, (320 - w) / 2, (240 - h) / 2, w, h);
-  for (const quality of [.72, .55, .4, .3, .2]) {
+  drawDisplayPhoto(ctx, image, (320 - w) / 2, (240 - h) / 2, w, h);
+  for (const quality of [.93, .9, .87, .84, .81, .78, .75, .72, .69, .66, .63, .6, .57, .54, .51, .48, .45, .42, .39, .36, .33, .3, .27, .24, .21, .18]) {
     const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
-    if (blob && blob.size <= 10000) {
+    if (blob && blob.size <= budget) {
       const id = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
       return {id, data: new Uint8Array(await blob.arrayBuffer())};
     }
   }
-  throw Error('This photo is too large. Try a simpler image.');
+  throw Error('Not enough space for this photo. Remove a photo or add fewer at once.');
 }
 
 const galleryStatus = (() => {
@@ -120,7 +120,16 @@ const galleryStatus = (() => {
     controls();
     try {
       const batch = [];
-      for (const file of files) batch.push(await galleryPhoto(file));
+      let remaining = 320000 - size() - 12 * files.length;
+      for (const file of files) {
+        const share = Math.floor(remaining / (files.length - batch.length));
+        const reserve = 4500 * (64 - photos.length - files.length);
+        const budget = Math.min(16000, Math.max(Math.min(share, 6000),
+          Math.floor((remaining - reserve) / (files.length - batch.length))));
+        const photo = await galleryPhoto(file, budget);
+        remaining -= photo.data.length;
+        batch.push(photo);
+      }
       photos.push(...batch);
       dirty = true;
       message('Review your changes, then save to the display.');

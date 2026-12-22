@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/style.css">
   <script src="/gif-reader.js" defer></script>
   <script src="/gallery.js" defer></script>
+  <script src="/drawings.js" defer></script>
   <script src="/sender.js" defer></script>
 </head>
 <body>
@@ -28,6 +29,15 @@
         <p id="delivery" role="status" aria-live="polite">Checking access…</p>
         <p id="opened" role="status" aria-live="polite" hidden></p>
         <p id="reaction" role="status" aria-live="polite" hidden></p>
+        <section id="drawing-panel" hidden aria-labelledby="drawing-label">
+          <h2 id="drawing-label">Drawings from Inés</h2>
+          <div aria-live="polite"><button type="button" id="drawing-latest" hidden>View latest drawing</button></div>
+          <canvas id="drawing-paper" width="320" height="192" role="img" aria-label="Handwritten reply from Inés" hidden></canvas>
+          <p id="drawing-when" hidden></p>
+          <button type="button" id="drawing-older" hidden>Previous drawing</button>
+          <button type="button" id="drawing-alerts" hidden>Enable browser alerts</button>
+          <p id="drawing-status" role="status"></p>
+        </section>
       </section>
       <form id="sender" hidden>
         <div class="file-row">

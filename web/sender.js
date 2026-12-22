@@ -125,6 +125,33 @@ function drawText(layout, centerY, color) {
   });
 }
 
+// Downsample from a 2x working surface, then recover a little edge contrast
+// at the LCD's actual pixel pitch before JPEG or RGB565 conversion.
+function drawDisplayPhoto(ctx, image, x, y, w, h) {
+  const stage = document.createElement('canvas');
+  stage.width = 640;
+  stage.height = 480;
+  const work = stage.getContext('2d');
+  work.imageSmoothingEnabled = true;
+  work.imageSmoothingQuality = 'high';
+  work.drawImage(image, 2*x, 2*y, 2*w, 2*h);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(stage, 0, 0, 320, 240);
+  const frame = ctx.getImageData(0, 0, 320, 240);
+  const dst = frame.data, src = dst.slice();
+  for (let row = Math.ceil(y) + 1; row < Math.floor(y + h) - 1; row++) {
+    for (let col = Math.ceil(x) + 1; col < Math.floor(x + w) - 1; col++) {
+      const i = 4 * (row * 320 + col);
+      for (let c = i; c < i + 3; c++) {
+        const mean = (src[c-4] + src[c+4] + src[c-1280] + src[c+1280]) / 4;
+        dst[c] += Math.max(-12, Math.min(12, (src[c] - mean) * .38));
+      }
+    }
+  }
+  ctx.putImageData(frame, 0, 0);
+}
+
 function drawCard(index) {
   const photo = gifFrames[index] || photos[index];
   const note = captions.querySelectorAll('input')[index]?.value.trim() || noteInput.value.trim();
@@ -137,7 +164,8 @@ function drawCard(index) {
     const scale = Math.min(width / imageWidth, height / imageHeight);
     const targetWidth = imageWidth * scale;
     const targetHeight = imageHeight * scale;
-    context.drawImage(photo, (width - targetWidth) / 2, (height - targetHeight) / 2,
+    if (gifFrames.length) context.drawImage(photo, (width - targetWidth) / 2, (height - targetHeight) / 2, targetWidth, targetHeight);
+    else drawDisplayPhoto(context, photo, (width - targetWidth) / 2, (height - targetHeight) / 2,
       targetWidth, targetHeight);
     if (note) {
       const captions = fitText(note, 24, 105);
@@ -298,6 +326,7 @@ async function refreshStatus() {
       render();
       showStatus(status);
       galleryStatus(status.gallery);
+      drawingInbox(status.drawing);
       const device = status.device;
       if (!savingTimezone) timezoneMode.value = status.timezoneMode ?? 'auto';
       if (!savingTimezone && device?.timezone) timezoneStatus.textContent = 'Display time zone · ' + device.timezone;
@@ -821,5 +850,5 @@ render();
 window.addEventListener('hashchange', openSender);
 void openSender();
 setInterval(() => {
-  if (!document.hidden && !form.hidden) void refreshStatus();
+  if (!form.hidden) void refreshStatus();
 }, 5000);
