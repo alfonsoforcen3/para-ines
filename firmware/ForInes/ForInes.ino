@@ -1,5 +1,7 @@
 #include <Arduino.h>
 #include <HTTPClient.h>
+#include "NetworkWait.h"
+
 #include <LittleFS.h>
 #include <LovyanGFX.hpp>
 #include <NetworkClientSecure.h>
@@ -13,6 +15,9 @@
 #include <esp_timer.h>
 #include <time.h>
 #include <sys/time.h>
+
+SET_LOOP_TASK_STACK_SIZE(12288);
+NetworkWait networkWait;
 
 constexpr int Width = 320;
 constexpr int Height = 240;
@@ -49,7 +54,7 @@ constexpr uint32_t GalleryMagic = 0x50494731; // "PIG1"
 constexpr uint32_t GalleryIntervalMs = 12000;
 constexpr int MaxGalleryBytes = 524288;
 constexpr uint32_t PollInterval = 5000;
-constexpr char FirmwareVersion[] = "para-ines/2026-12-22.3";
+constexpr char FirmwareVersion[] = "para-ines/2026-12-22.4";
 constexpr uint32_t FirmwarePollInterval = 60000;
 
 class Display : public lgfx::LGFX_Device {
@@ -1077,6 +1082,50 @@ void finishHeart(String etag, bool accepted) {
   if (currentEtag == etag && revealed && !viewingHome) drawControls();
 }
 
+// Do not run network polling or serial provisioning recursively here.
+uint32_t lastTouchScan = 0, maxScanGap = 0, networkScans = 0;
+
+void serviceDisplay() {
+  const uint32_t now = millis();
+  if (lastTouchScan) maxScanGap = max(maxScanGap, now - lastTouchScan);
+  lastTouchScan = now;
+  readTouch();
+  updateScreenTime();
+  updateIdleHome();
+  updateGallery();
+  updateHourglass();
+  updateTrafficLight();
+  updateHomeWifi();
+  if (revealed && !viewingHome && !asleep && !greetingKind && (options & AnimationFlag) &&
+      static_cast<int32_t>(millis() - nextAnimationFrame) >= 0) {
+    slide = (slide + 1) % slideCount;
+    if (!paintSlide("gif")) nextAnimationFrame = millis() + 1500;
+  }
+}
+
+void serviceDuringNetwork() {
+  ++networkScans;
+  serviceDisplay();
+}
+
+int getResponse(HTTPClient &http) {
+  int result;
+  networkWait.run([&] { result = http.GET(); }, serviceDuringNetwork);
+  return result;
+}
+
+int sendBody(HTTPClient &http, const String &body) {
+  int result;
+  networkWait.run([&] { result = http.POST(body); }, serviceDuringNetwork);
+  return result;
+}
+
+int downloadTo(HTTPClient &http, Stream &file) {
+  int result;
+  networkWait.run([&] { result = http.writeToStream(&file); }, serviceDuringNetwork);
+  return result;
+}
+
 void locateTimeZone() {
   nextLocationPoll = millis() + 300000;
   NetworkClientSecure client;
@@ -1085,8 +1134,9 @@ void locateTimeZone() {
   http.setConnectTimeout(3000);
   http.setTimeout(4000);
   if (!http.begin(client, "https://ipwho.is/?fields=success,timezone.id")) return;
-  if (http.GET() != 200 || http.getSize() > 512) return;
-  String body = http.getString();
+  if (getResponse(http) != 200 || http.getSize() > 512) return;
+  String body;
+  networkWait.run([&] { body = http.getString(); }, serviceDuringNetwork);
   if (body.length() > 512) return;
   body.replace(" ", ""); body.replace("\n", ""); body.replace("\r", ""); body.replace("\t", "");
   if (body.indexOf("\"success\":true") < 0) return;
@@ -1125,7 +1175,7 @@ int postReceipt(const char *path, const String &etag) {
   if (!connectRequest(http, client, path)) return -1;
   http.addHeader("Content-Type", "application/json");
   const String tag = etag.substring(1, etag.length() - 1);
-  const int result = http.POST("{\"etag\":\"\\\"" + tag + "\\\"\"}");
+  const int result = sendBody(http, "{\"etag\":\"\\\"" + tag + "\\\"\"}");
   return result;
 }
 
@@ -1138,7 +1188,11 @@ void reportDevice() {
   HTTPClient http;
   if (!connectRequest(http, client, "/api/device")) return;
   http.addHeader("Content-Type", "application/json");
-  const int result = http.POST(String("{\"version\":\"") + FirmwareVersion +
+  // Aggregate timing only, never touch coordinates or content.
+  http.addHeader("X-Display-Scans", String(networkScans));
+  http.addHeader("X-Display-Max-Gap-Ms", String(maxScanGap));
+  networkScans = maxScanGap = 0;
+  const int result = sendBody(http, String("{\"version\":\"") + FirmwareVersion +
     "\",\"transport\":\"wifi\",\"timezone\":\"" + timeZone +
     "\",\"error\":\"" + firmwareError + "\"}");
   if (result == 204) {
@@ -1154,7 +1208,7 @@ void pollFirmware() {
   const char *headers[] = {"X-Firmware-Version", "X-Firmware-SHA256"};
   http.collectHeaders(headers, 2);
   http.addHeader("If-None-Match", String("\"") + FirmwareVersion + "\"");
-  const int result = http.GET();
+  const int result = getResponse(http);
   if (result == 204 || result == 304) {
     if (rejectedFirmware.isEmpty()) firmwareError = "";
     return;
@@ -1264,7 +1318,7 @@ bool installGallery() {
   NetworkClientSecure client;
   HTTPClient http;
   if (!connectRequest(http, client, "/api/gallery")) return false;
-  if (http.GET() != 200) return false;
+  if (getResponse(http) != 200) return false;
   const int expected = http.getSize();
   LittleFS.remove(GalleryStagedFile);
   if (expected < 24 || expected > 320000 ||
@@ -1274,7 +1328,7 @@ bool installGallery() {
   }
   auto out = LittleFS.open(GalleryStagedFile, "w");
   if (!out) return false;
-  const int received = http.writeToStream(&out);
+  const int received = downloadTo(http, out);
   out.close();
   http.end();
   uint32_t oldIds[64], ids[64];
@@ -1328,7 +1382,7 @@ void syncGallery() {
   HTTPClient http;
   if (!connectRequest(http, client, "/api/gallery")) return;
   http.addHeader("X-Gallery", galleryHash);
-  if (http.POST(String("")) == 204) {
+  if (sendBody(http, String("")) == 204) {
     galleryConfirmed = galleryHash;
     Serial.println("GALLERY confirmed");
   }
@@ -1343,7 +1397,7 @@ void pollFrame() {
   http.collectHeaders(headers, 6);
   if (!currentEtag.isEmpty()) http.addHeader("If-None-Match", currentEtag);
 
-  const int result = http.GET();
+  const int result = getResponse(http);
   if (result == 200 || result == 204 || result == 304) {
     galleryWanted = http.header("X-Gallery");
     setLightMode(http.header("X-Light-Mode"));
@@ -1367,7 +1421,7 @@ void pollFrame() {
   auto staging = LittleFS.open(StagedFile, "w");
   if (!staging || staging.print(etag + "\n") != etag.length() + 1) return;
   const int expected = http.getSize();
-  const int received = http.writeToStream(&staging);
+  const int received = downloadTo(http, staging);
   staging.close();
   http.end();
   // A truncated album can itself be a valid one-photo frame.
@@ -1755,6 +1809,7 @@ void setup() {
   dacWrite(Speaker, 128);
   configTzTime(timeZoneRule.c_str(), "time.cloudflare.com", "pool.ntp.org");
 
+  networkWait.begin();
   const String ssid = settings.getString("ssid");
   if (!ssid.isEmpty() && !relay.isEmpty() && !deviceKey.isEmpty()) {
     joinNetwork(ssid, settings.getString("pass"));
@@ -1773,18 +1828,7 @@ void loop() {
     }
   }
   readProvisioning();
-  readTouch();
-  updateScreenTime();
-  updateIdleHome();
-  updateGallery();
-  updateHourglass();
-  updateTrafficLight();
-  updateHomeWifi();
-  if (revealed && !viewingHome && !asleep && !greetingKind && (options & AnimationFlag) &&
-      static_cast<int32_t>(millis() - nextAnimationFrame) >= 0) {
-    slide = (slide + 1) % slideCount;
-    if (!paintSlide("gif")) nextAnimationFrame = millis() + 1500;
-  }
+  serviceDisplay();
   static bool wasConnected = false;
   const bool connected = WiFi.status() == WL_CONNECTED;
   if (connected != wasConnected) {
@@ -1822,5 +1866,5 @@ void loop() {
     reportDevice();
     nextFirmwarePoll = millis() + (firmwareError.isEmpty() ? FirmwarePollInterval : 300000);
   }
-  delay(10);
+  delay(8);
 }

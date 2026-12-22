@@ -4,9 +4,11 @@ This guide keeps the project portable so **either Antigravity or ChatGPT** (or y
 
 ## Release firmware remotely
 
-The ESP32 downloads released updates from the permanent private relay over HTTPS. It checks roughly once a minute while online and retries after connectivity returns. The existing update path verifies the SHA-256 checksum before switching OTA slots. The board can be at Inés’s house while you publish from another computer.
+The ESP32 downloads released updates from the permanent private relay over HTTPS. It checks roughly once a minute while online. After a firmware error it waits five minutes before checking again. Reconnecting to Wi-Fi triggers a fresh check. The existing update path verifies the SHA-256 checksum before switching OTA slots. The board can be at Inés’s house while you publish from another computer.
 
 Keep power on through installation and the first few minutes after reboot. The new firmware defers boot confirmation until 30 seconds of uptime, a mounted filesystem, the expected display dimensions and a successful device report over HTTPS. If it cannot confirm within four minutes and a rollback image is available, it asks the bootloader to restore the previous image. A first check-in alone is insufficient. Verify the new version again after that window and check for a rollback error. If a build rolls back, investigate and publish a new version instead of reusing its number.
+
+Starting with 2026-12-22.4, the display keeps reading touch while a worker handles ordinary requests and staged downloads. The final firmware installation still takes over the screen. For diagnostics, each device report includes the number of display checks during network waits (`X-Display-Scans`) and the longest interval in milliseconds between touch checks across the whole loop (`X-Display-Max-Gap-Ms`). Both counters reset at each report attempt. These values include no tap coordinates. A long gap can also come from drawing a full screen or writing flash.
 
 A Git push records the source. To release a tested version, queue the matching firmware binary explicitly. On a fresh clone, install Arduino CLI with Espressif Arduino Core **3.3.13** and **LovyanGFX 1.3.0**. Python 3.10 or later runs the build tool. The existing Mac setup uses its bundled tools automatically.
 
