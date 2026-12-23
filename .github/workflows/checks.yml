@@ -4,7 +4,7 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -13,5 +13,12 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps webkit
-      - run: npm test
+      - name: Check firmware logic, relay and bundled dashboard
+        run: npm test -- --core
+      - name: Install WebKit
+        run: |
+          for attempt in 1 2 3; do
+            timeout 150s npx playwright install --with-deps webkit && exit 0
+          done
+          exit 1
+      - run: npm run ui

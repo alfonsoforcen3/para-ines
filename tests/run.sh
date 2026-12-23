@@ -12,4 +12,6 @@ fi
 node --test tests/*.test.mjs
 bash sites/scripts/build.sh
 node sites/scripts/validate-artifact.mjs
-node tests/browser.mjs
+if [[ "${1:-}" != "--core" ]]; then
+  node tests/browser.mjs
+fi
