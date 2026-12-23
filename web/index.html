@@ -4,11 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f7efe9">
+  <link rel="manifest" href="/app.webmanifest">
   <title>Para Inés</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/gif-reader.js" defer></script>
   <script src="/gallery.js" defer></script>
   <script src="/drawings.js" defer></script>
+  <script src="/live.js" defer></script>
   <script src="/sender.js" defer></script>
 </head>
 <body>
@@ -19,7 +21,7 @@
     </header>
     <div class="layout">
       <section class="preview" aria-labelledby="preview-label">
-        <h2 id="preview-label">Display preview</h2>
+        <h2 id="preview-label">Your draft</h2>
         <div class="screen"><canvas id="preview" width="320" height="240" role="img" aria-label="Preview of your note or photo on Inés’s display"></canvas></div>
         <div id="slides" class="file-row" hidden>
           <button type="button" id="previous-photo" aria-label="Previous photo">←</button>
@@ -29,13 +31,24 @@
         <p id="delivery" role="status" aria-live="polite">Checking access…</p>
         <p id="opened" role="status" aria-live="polite" hidden></p>
         <p id="reaction" role="status" aria-live="polite" hidden></p>
+        <section id="support" hidden>
+          <h2>Clawdy’s screen</h2>
+          <canvas id="mirror" width="160" height="120" hidden aria-label="Shared screen from Clawdy"></canvas>
+          <p id="screen-info"></p>
+          <button type="button" id="watch">Request screen sharing</button>
+        </section>
         <section id="drawing-panel" hidden aria-labelledby="drawing-label">
-          <h2 id="drawing-label">Drawings from Inés</h2>
+          <h2 id="drawing-label">Replies from Inés</h2>
+          <p id="reply-summary"></p>
           <div aria-live="polite"><button type="button" id="drawing-latest" hidden>View latest drawing</button></div>
           <canvas id="drawing-paper" width="320" height="192" role="img" aria-label="Handwritten reply from Inés" hidden></canvas>
           <p id="drawing-when" hidden></p>
           <button type="button" id="drawing-older" hidden>Previous drawing</button>
-          <button type="button" id="drawing-alerts" hidden>Enable browser alerts</button>
+          <button type="button" id="newer" hidden>Newer drawing</button>
+          <a id="save-ink" hidden>Save PNG</a>
+          <details><summary>Recent activity</summary><ol id="activity"></ol></details>
+          <button type="button" id="drawing-alerts" hidden>Enable notifications</button>
+          <button type="button" id="disable-alerts" hidden>Turn off</button>
           <p id="drawing-status" role="status"></p>
         </section>
       </section>

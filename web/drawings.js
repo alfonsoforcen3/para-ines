@@ -10,67 +10,87 @@ function decodeDrawing(bytes, frame) {
 }
 
 const drawingInbox = (() => {
-  const el = key => document.getElementById('drawing-' + key);
-  const panel = el('panel'), latest = el('latest'), alertButton = el('alerts');
-  const paper = el('paper'), older = el('older'), when = el('when');
-  const title = document.title;
-  let head, current, previous, seen, announced, request = 0;
-  try {
-    seen = localStorage.getItem('drawing-read');
-    announced = localStorage.getItem('drawing-alert');
-  } catch {}
-  const remember = (key, value) => { try { localStorage.setItem(key, value); } catch {} };
-  const supported = 'Notification' in window;
-  function showState() {
-    const unread = head && head !== seen;
-    document.title = unread ? 'New drawing · ' + title : title;
-    latest.hidden = !head;
-    latest.textContent = unread ? 'New drawing from Inés · Open' : 'View latest drawing';
-    latest.classList.toggle('unread', Boolean(unread));
-    alertButton.hidden = !supported || Notification.permission !== 'default';
-    el('status').textContent = !supported ? 'Browser alerts unavailable. Replies appear here.' :
-      Notification.permission === 'granted' ? 'Alerts enabled while this page is open.' :
-      Notification.permission === 'denied' ? 'Allow notifications in browser settings for alerts.' :
-      'Keep this page open for alerts.';
+  const el = id => document.getElementById(id);
+  const panel=el('drawing-panel'), paper=el('drawing-paper'), latest=el('drawing-latest');
+  const older=el('drawing-older'), newer=el('newer'), save=el('save-ink');
+  const params=new URLSearchParams(location.search);
+  let head,seq=0,first=true,previous,current,events='',history=[];
+  let seen='';
+  try { seen=localStorage.getItem('drawing-read'); } catch {}
+  function unread() {
+    const fresh=head && seen!==head;
+    latest.hidden=!head;
+    latest.textContent=fresh?'Open new drawing':'Latest drawing';
+    latest.classList.toggle('unread',Boolean(fresh));
+    document.title=fresh?'New reply · Para Inés':'Para Inés';
+    if(!head) el('reply-summary').textContent='Handwritten replies will appear here.';
+    else if(!current) el('reply-summary').textContent=fresh?'You have a new handwritten reply.':'Your saved drawings are here.';
+    else el('reply-summary').textContent=current===head?'Latest handwritten reply':'Older handwritten reply';
   }
-  async function view(id) {
-    if (!id) return;
-    const seq = ++request;
+  async function view(id,stack=[]) {
+    if(!id) return;
+    const request=++seq;
     try {
-      const r = await fetch('/api/drawings?id=' + encodeURIComponent(id), {signal:AbortSignal.timeout(15000)});
-      if (!r.ok) throw Error();
-      const bytes = new Uint8Array(await r.arrayBuffer());
-      if (seq !== request) return;
-      const ctx = paper.getContext('2d');
-      ctx.putImageData(decodeDrawing(bytes, ctx.createImageData(320,192)), 0, 0);
-      current = id;
-      previous = r.headers.get('X-Previous');
-      when.textContent = new Date(r.headers.get('X-Drawn-At')).toLocaleString();
-      paper.hidden = when.hidden = false;
-      older.hidden = !previous;
-      if (current === head) {
-        seen = current;
-        remember('drawing-read', seen);
+      const r=await fetch('/api/drawings?id='+encodeURIComponent(id),{signal:AbortSignal.timeout(15000)});
+      if(!r.ok) throw Error();
+      const bytes=new Uint8Array(await r.arrayBuffer());
+      if(request!==seq) return;
+      const ctx=paper.getContext('2d');
+      ctx.putImageData(decodeDrawing(bytes,ctx.createImageData(320,192)),0,0);
+      history=stack;
+      current=id;
+      previous=r.headers.get('X-Previous');
+      el('drawing-when').textContent=new Date(r.headers.get('X-Drawn-At')).toLocaleString();
+      paper.hidden=el('drawing-when').hidden=save.hidden=false;
+      save.href=paper.toDataURL();
+      save.download='Ines-'+id+'.png';
+      older.hidden=!previous;
+      newer.hidden=!history.length;
+      if(id===head) {
+        seen=id;
+        try {localStorage.setItem('drawing-read',id)} catch {}
       }
-      showState();
-    } catch { if (seq === request) el('status').textContent = 'Could not load this drawing. Try again.'; }
+      unread();
+    } catch {if(request===seq) el('reply-summary').textContent='Drawing unavailable. Try again.'}
   }
-  older.onclick = () => view(previous);
-  latest.onclick = () => view(head);
-  alertButton.onclick = async () => {
-    try { await Notification.requestPermission(); } finally { showState(); }
-  };
-  return id => {
-    panel.hidden = false;
-    if (head === id) return;
-    head = id;
-    showState();
-    if (!id || seen === id || announced === id || !supported || Notification.permission !== 'granted') return;
+  older.onclick=()=>view(previous,[...history,current]);
+  newer.onclick=()=>view(history.at(-1),history.slice(0,-1));
+  latest.onclick=()=>view(head);
+  async function activity(){
+    const list=el('activity');
     try {
-      const alert = new Notification('New drawing from Inés', {body:'Open your private sender to see it.', tag:'ines-' + id});
-      alert.onclick = () => { window.focus(); void view(id); alert.close(); };
-      announced = id;
-      remember('drawing-alert', id);
-    } catch { el('status').textContent = 'Browser alert unavailable. Open the new drawing here.'; }
+      const r=await fetch('/api/activity');
+      if(!r.ok) throw Error();
+      const rows=await r.json();
+      if(events===JSON.stringify(rows)) return;
+      events=JSON.stringify(rows);
+      list.textContent=rows.length?'':'New opens, likes and drawings will appear here.';
+      for(const row of rows){
+        const li=document.createElement('li');
+        li.textContent=new Date(row.time).toLocaleString()+' · ';
+        if(row.kind==='drawing'){
+          const button=document.createElement('button');
+          button.textContent='View drawing';
+          button.onclick=()=>view(row.id);
+          li.append(button);
+        } else li.append(row.kind==='heart'?'Liked':'Opened');
+        list.append(li);
+      }
+    } catch {events='';list.textContent='Activity unavailable.'}
+  }
+  return status=>{
+    panel.hidden=false;
+    if(head!==status.drawing){head=status.drawing;unread()}
+    if(first){
+      first=false;
+      setupPush();
+      if(params.has('inbox') || params.has('drawing')){
+        panel.scrollIntoView();
+        if(params.has('drawing')) void view(params.get('drawing'));
+        else panel.querySelector('details').open=true;
+      }
+    }
+    void activity();
+    updateSupport(status.device);
   };
 })();

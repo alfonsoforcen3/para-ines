@@ -1,6 +1,9 @@
 #include <Arduino.h>
 #include <HTTPClient.h>
 #include "NetworkWait.h"
+#include "Sharing.h"
+Sharing sharing;
+uint32_t nextCapture = 0;
 
 #include <LittleFS.h>
 #include <LovyanGFX.hpp>
@@ -55,7 +58,7 @@ constexpr uint32_t GalleryMagic = 0x50494731; // "PIG1"
 constexpr uint32_t GalleryIntervalMs = 12000;
 constexpr int MaxGalleryBytes = 524288;
 constexpr uint32_t PollInterval = 5000;
-constexpr char FirmwareVersion[] = "para-ines/2026-12-22.8";
+constexpr char FirmwareVersion[] = "para-ines/2026-12-23.2";
 constexpr uint32_t FirmwarePollInterval = 60000;
 
 class Display : public lgfx::LGFX_Device {
@@ -268,8 +271,10 @@ void updateTrafficLight() {
   digitalWrite(LightGreenPin, green ? HIGH : LOW);
   digitalWrite(LightAmberPin, amber ? HIGH : LOW);
   if (changed) {
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.printf("LIGHT STATE %s red=%d green=%d amber=%d\n", state,
                   digitalRead(LightRedPin), digitalRead(LightGreenPin), digitalRead(LightAmberPin));
+#endif
   }
 }
 
@@ -335,7 +340,9 @@ void loadGalleryIndex() {
       file.size() < static_cast<size_t>(8 + count * 8)) return;
   galleryCount = count;
   if (galleryIndex >= galleryCount) galleryIndex = 0;
+#if defined(FOR_INES_TEST_GESTURES)
   Serial.printf("GALLERY loaded %u photos\n", galleryCount);
+#endif
 }
 
 void drawHourglass(int x, int y, uint8_t phase) {
@@ -614,6 +621,7 @@ void updateHomeWifi() {
       (lastWifiPhase == 4) != online)) {
     display.fillRect(8, 5, 264, 31, 0x1082);
     showingNetwork = false;
+    if (!sharing.id.isEmpty()) { landingScreen("", true); return; }
   }
   if (phase == lastWifiPhase) return;
   lastWifiPhase = phase;
@@ -686,8 +694,10 @@ bool drawGalleryPhoto(uint16_t index) {
   drawScreenOffButton();
   drawBackButton();
   nextGallerySlide = millis() + GalleryIntervalMs;
+#if defined(FOR_INES_TEST_GESTURES)
   Serial.printf("GALLERY photo %u/%u fav=%d\n", index + 1, galleryCount,
                 galleryIndex < 64 ? static_cast<int>((galleryFavs >> galleryIndex) & 1ULL) : 0);
+#endif
   return true;
 }
 
@@ -767,6 +777,13 @@ void landingScreen(const char *detail, bool showTitle, bool envelope, bool home)
       display.drawString(detail, Width / 2, 136);
     }
     drawHomeButtons();
+    if (home && !sharing.id.isEmpty()) {
+      display.fillRoundRect(48, 4, 224, 32, 7, 0x780f);
+      display.setTextDatum(middle_center);
+      display.setTextColor(0xffff);
+      display.setFont(&fonts::Font2);
+      display.drawString(sharing.active ? "Dejar de compartir" : "Compartir pantalla (5 min)", 160, 20);
+    }
   }
 }
 
@@ -809,7 +826,9 @@ void drawGreeting() {
   display.setFont(&fonts::Font2);
   display.drawString("Toca para continuar", Width / 2, 188);
   drawScreenOffButton();
+#if defined(FOR_INES_TEST_GESTURES)
   Serial.printf("GREETING %s day=%ld\n", morning ? "morning" : "night", greetingDay);
+#endif
 }
 
 void playChime() {
@@ -927,13 +946,17 @@ bool paintSlide(const char *reason) {
   }
   if (viewingHome) {
     landingScreen("", true);
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.printf("HOME %s\n", currentEtag.c_str());
+#endif
     return true;
   }
   if (!revealed) {
     landingScreen("Toca para abrir", !(options & TitleFlag), true);
     if ((options & TitleFlag) && !paintEnvelopeTitle()) return false;
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.printf("ENVELOPE %s\n", currentEtag.c_str());
+#endif
     return true;
   }
 
@@ -956,7 +979,7 @@ bool paintSlide(const char *reason) {
 #if defined(FOR_INES_TEST_GESTURES)
   const bool verify = true;
 #else
-  const bool verify = strcmp(reason, "gif") != 0;
+  constexpr bool verify = false;
 #endif
 
   homeWifiVisible = false;
@@ -1102,11 +1125,21 @@ void handleGesture(int x, int y, int dx, int dy) {
     screenOff = false;
     wakeUntil = millis() + 60000;
     updateScreenTime();
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.println("SCREEN wake-only");
+#endif
     return;
   }
   const bool onHomeMenu = !greetingKind && !viewingGallery && (viewingHome || currentEtag.isEmpty());
   const bool tap = abs(dx) <= 25 && abs(dy) <= 25;
+  if (onHomeMenu && homeWifiVisible && tap && !showingNetwork && !sharing.id.isEmpty() &&
+      x >= 48 && x < 272 && y <= 38) {
+    if (sharing.active) sharing.stop();
+    else sharing.active = true;
+    landingScreen("", true);
+    nextCapture = 0;
+    return;
+  }
   if (onHomeMenu && homeWifiVisible && tap && x >= 274 && y < 48) {
     if (showingNetwork) networkShownAt = millis() - 6000;
     else showNetworkName();
@@ -1143,7 +1176,9 @@ void handleGesture(int x, int y, int dx, int dy) {
   if (!onHomeMenu && abs(dx) <= 25 && abs(dy) <= 25 && x >= 0 && x <= 51 && y >= BackButtonY - 5) {
     screenOff = true;
     updateScreenTime();
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.println("SCREEN manual-off");
+#endif
     return;
   }
   if (greetingKind) {
@@ -1155,7 +1190,9 @@ void handleGesture(int x, int y, int dx, int dy) {
       nightDismissed = greetingDay;
       settings.putLong("nightRead", greetingDay);
     }
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.println("GREETING dismissed");
+#endif
     updateScreenTime();
     return;
   }
@@ -1182,8 +1219,10 @@ void handleGesture(int x, int y, int dx, int dy) {
       galleryFavs ^= (1ULL << galleryIndex);
       settings.putULong64("galFavs", galleryFavs);
       drawGalleryHeart();
+#if defined(FOR_INES_TEST_GESTURES)
       Serial.printf("GALLERY fav %u=%d\n", galleryIndex + 1,
                     static_cast<int>((galleryFavs >> galleryIndex) & 1ULL));
+#endif
     } else if (galleryCount > 1 && y >= 76 && y <= 164 && x <= 40) {
       galleryIndex = (galleryIndex + galleryCount - 1) % galleryCount;
       drawGalleryPhoto(galleryIndex);
@@ -1198,7 +1237,9 @@ void handleGesture(int x, int y, int dx, int dy) {
       if (x <= 108) {
         screenOff = true;
         updateScreenTime();
+#if defined(FOR_INES_TEST_GESTURES)
         Serial.println("SCREEN manual-off");
+#endif
       } else if (x <= 211) {
         if (galleryCount > 0) {
           viewingGallery = true;
@@ -1224,7 +1265,9 @@ void handleGesture(int x, int y, int dx, int dy) {
     settings.putString("revealed", currentEtag);
     markLightRead();
     pendingOpened = currentEtag;
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.println("QUEUED OPENED " + pendingOpened);
+#endif
   } else if (x >= BackButtonX - 5 && x < Width && y >= BackButtonY - 5 && y < Height) {
     markLightRead();
     viewingHome = true;
@@ -1234,7 +1277,9 @@ void handleGesture(int x, int y, int dx, int dy) {
     pendingHeart = currentEtag;
     settings.putString("heart", pendingHeart);
     drawControls();
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.println("QUEUED HEART " + pendingHeart);
+#endif
   }
 }
 
@@ -1344,7 +1389,9 @@ void locateTimeZone() {
     settings.putString("geoZone", zone);
   }
   nextLocationPoll = millis() + 86400000;
+#if defined(FOR_INES_TEST_GESTURES)
   Serial.println("LOCATION TIMEZONE " + locationZone);
+#endif
 }
 
 bool connectRequest(HTTPClient &http, NetworkClientSecure &client, const char *path) {
@@ -1576,7 +1623,9 @@ bool installGallery() {
   galleryIndex = 0;
   loadGalleryIndex();
   galleryHash = galleryDigest(GalleryFile);
+#if defined(FOR_INES_TEST_GESTURES)
   Serial.printf("GALLERY installed %u photos, %d bytes\n", galleryCount, expected);
+#endif
   if (!galleryCount) gridPage = -1;
   if (viewingGallery && !galleryCount) {
     viewingGallery = false;
@@ -1610,6 +1659,49 @@ void syncGallery() {
   }
 }
 
+void refreshSharingBanner() {
+  if (!drawing && !asleep && !greetingKind && homeWifiVisible && !showingNetwork)
+    landingScreen("", true);
+}
+
+void shareScreen() {
+  if (sharing.expire(millis())) refreshSharingBanner();
+  if ((!sharing.active && sharing.stopped.isEmpty()) || drawing || showingNetwork ||
+      (nextCapture && int32_t(millis() - nextCapture) < 0)) return;
+  nextCapture = millis() + 2000;
+  NetworkClientSecure client;
+  HTTPClient http;
+  if (!connectRequest(http, client, "/api/screen")) return;
+  const String stop = sharing.stopped;
+  const String session = stop.isEmpty() ? sharing.id : stop;
+  http.addHeader("X-Share", session);
+  const char *state = !stop.isEmpty() ? "stopped" : asleep || screenOff ? "off" :
+    greetingKind ? "greeting" : viewingGallery ? (gridPage >= 0 ? "grid" : "photo") :
+    homeWifiVisible ? "home" : revealed ? "message" : "envelope";
+  http.addHeader("X-Screen", state);
+  const bool capture = stop.isEmpty() && !asleep && !screenOff;
+  const size_t size = capture ? Width * Height / 4 : 1;
+  uint8_t *data = (uint8_t *)calloc(size, 1);
+  if (!data) return;
+  if (capture) {
+    uint8_t row[Width * 3];
+    for (int y = 0; y < Height; y += 2) {
+      display.readRectRGB(0, y, Width, 1, row);
+      for (int x = 0; x < Width; x += 2)
+        data[y / 2 * 160 + x / 2] = pixel332(row[x*3],row[x*3+1],row[x*3+2]);
+    }
+  }
+  int result;
+  networkWait.run([&] { result = http.POST(data, size); }, serviceDuringNetwork);
+  free(data);
+  if (!stop.isEmpty() && sharing.stopped == stop && (result == 204 || result == 409)) sharing.stopped = "";
+  if (result == 409 && sharing.id == session) {
+    sharing.stop();
+    sharing.stopped = "";
+    refreshSharingBanner();
+  }
+}
+
 void pollFrame() {
   NetworkClientSecure client;
   HTTPClient http;
@@ -1619,12 +1711,18 @@ void pollFrame() {
     http.addHeader("X-Display-State", hasActiveReunion() ? "home-unread-amber-timer" : "home-unread-amber");
   }
   if (!locationZone.isEmpty()) http.addHeader("X-Device-Timezone", locationZone);
-  const char *headers[] = {"ETag", "X-Light-Mode", "X-Timezone", "X-Timezone-Rule", "X-Reunion-At", "X-Gallery"};
-  http.collectHeaders(headers, 6);
+  const char *headers[] = {"ETag", "X-Light-Mode", "X-Timezone", "X-Timezone-Rule", "X-Reunion-At", "X-Gallery", "X-Share"};
+  http.collectHeaders(headers, 7);
   if (!currentEtag.isEmpty()) http.addHeader("If-None-Match", currentEtag);
 
   const int result = getResponse(http);
   if (result == 200 || result == 204 || result == 304) {
+    const String offer = http.header("X-Share");
+    if (offer != sharing.id && (offer.isEmpty() || offer != sharing.stopped)) {
+      sharing.offer(offer, millis());
+      sharing.stopped = "";
+      refreshSharingBanner();
+    }
     galleryWanted = http.header("X-Gallery");
     setLightMode(http.header("X-Light-Mode"));
     applyTimeZone(http.header("X-Timezone"), http.header("X-Timezone-Rule"));
@@ -1893,7 +1991,9 @@ void readProvisioning() {
   }
   if (command == "LCD SCREEN") {
     uint8_t pixels[Width * 3];
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.println("SCREEN RGB");
+#endif
     for (int y = 0; y < Height; ++y) {
       display.readRectRGB(0, y, Width, 1, pixels);
       Serial.write(pixels, sizeof(pixels));
@@ -2012,7 +2112,9 @@ void setup() {
   digitalWrite(Backlight, LOW);
   display.init();
   display.setRotation(3);
+#if defined(FOR_INES_TEST_GESTURES)
   display.reportController();
+#endif
 
   // Never format the saved photos during an unconfirmed boot.
   filesystemReady = LittleFS.begin(false);
@@ -2113,5 +2215,6 @@ void loop() {
     reportDevice();
     nextFirmwarePoll = millis() + (firmwareError.isEmpty() ? FirmwarePollInterval : 300000);
   }
+  if (connected && !verifyingUpdate) shareScreen();
   delay(8);
 }

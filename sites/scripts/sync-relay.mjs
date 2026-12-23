@@ -5,7 +5,7 @@ const site = fileURLToPath(new URL('..', import.meta.url));
 const original = resolve(site, '..');
 const web = resolve(original, 'web');
 const mime = {
-  '.html':'text/html; charset=utf-8', '.js':'text/javascript; charset=utf-8',
+  '.webmanifest':'application/manifest+json', '.html':'text/html; charset=utf-8', '.js':'text/javascript; charset=utf-8',
   '.css':'text/css; charset=utf-8', '.woff2':'font/woff2', '.png':'image/png',
   '.svg':'image/svg+xml', '.webp':'image/webp', '.jpg':'image/jpeg', '.txt':'text/plain',
 };
@@ -21,8 +21,9 @@ async function collect(dir) {
   }
 }
 await collect(web);
-let source = await readFile(resolve(original,'relay/worker.mjs'),'utf8');
-source = source.replace('export default {', 'const relay = {');
+import {build} from 'esbuild';
+let source = (await build({entryPoints:[resolve(original,'relay/worker.mjs')],bundle:true,write:false,format:'esm',platform:'browser'})).outputFiles[0].text;
+source = source.replace(/export\s*\{\s*(\w+) as default\s*\};/, 'const relay = $1;');
 const wrapper = `
 const embeddedAssets = ${JSON.stringify(assets)};
 async function assetResponse(request) {
@@ -35,7 +36,7 @@ async function assetResponse(request) {
   });
 }
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     // Sites admits only the owner; signed-in browser requests can use the sender directly.
     if (request.headers.get('oai-authenticated-user-id')) {
       const headers = new Headers(request.headers);
@@ -43,7 +44,7 @@ export default {
       headers.set('Cookie', (cookie ? cookie + '; ' : '') + '__Host-para-ines=' + env.SENDER_TOKEN);
       request = new Request(request, {headers});
     }
-    return relay.fetch(request, {...env, ASSETS:{fetch:assetResponse}});
+    return relay.fetch(request, {...env, ASSETS:{fetch:assetResponse}},ctx);
   },
 };
 `;

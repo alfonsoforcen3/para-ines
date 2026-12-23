@@ -1,3 +1,4 @@
+import {offer,screen,push,notify,activity} from './live.mjs';
 const frameBytes = 1 + 320 * 240 * 2;
 const slideBytes = 280 * 210 * 2;
 const optionsBytes = 5;
@@ -412,10 +413,12 @@ async function ackGallery(request, bucket) {
 }
 
 async function getFrame(request, bucket) {
-  const [lightMode, clockHeaders, reunion, gallery] = await Promise.all([
+  const [share, lightMode, clockHeaders, reunion, gallery] = await Promise.all([
+    offer(bucket).catch(()=>""),
     getLightMode(bucket), timezoneHeaders(request, bucket), getReunion(bucket), bucket.head(galleryKey),
   ]);
   const lightHeaders = {
+    'X-Share':share,
     'X-Light-Mode': lightMode,
     // A missing relay setting must preserve a timer already saved on the board.
     ...(reunion.configured ? {'X-Reunion-At': String(reunion.epoch)} : {}),
@@ -442,7 +445,7 @@ async function getFrame(request, bucket) {
   });
 }
 
-async function acknowledge(request, bucket, key) {
+async function acknowledge(request, bucket, key, emit) {
   if (request.headers.get('Content-Type') !== 'application/json') return reply(400);
   const body = await readBody(request, 100);
   if (!body) return reply(400);
@@ -464,6 +467,7 @@ async function acknowledge(request, bucket, key) {
   // A delayed receipt cannot overwrite one the display has already sent for a newer frame.
   const onlyIf = previous ? { etagMatches: previous.etag } : { etagDoesNotMatch: '*' };
   const receipt = await bucket.put(key, revision, { onlyIf, customMetadata: { revision } });
+  if (receipt && key !== receiptKey) emit(key,revision);
   return reply(receipt ? 204 : 503);
 }
 
@@ -471,7 +475,7 @@ const inboxKey = 'drawings/latest';
 
 // The one display drains its durable outbox in order. The random ID stays
 // unchanged across retries, even when the previous HTTP response was lost.
-async function receiveDrawing(request, bucket) {
+async function receiveDrawing(request, bucket, emit) {
   if (request.headers.get('Content-Type') !== 'application/octet-stream') return reply(415);
   const bytes = await readBody(request, 7688);
   if (bytes?.length !== 7688 || !bytes.subarray(8).some(Boolean)) return reply(400);
@@ -490,6 +494,7 @@ async function receiveDrawing(request, bucket) {
   const ok = await bucket.put(inboxKey, id, {
     onlyIf:head ? {etagMatches:head.etag} : {etagDoesNotMatch:'*'}, customMetadata:saved,
   });
+  if(ok) emit('drawing',id);
   return reply(ok ? 204 : 503);
 }
 
@@ -540,7 +545,7 @@ async function status(bucket) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url);
     if (!pathname.startsWith('/api/')) {
       const asset = await env.ASSETS.fetch(request);
@@ -558,14 +563,22 @@ export default {
         'Set-Cookie': `${senderCookie}=${env.SENDER_TOKEN}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000`,
       });
     }
-    const sender = pathname === '/api/drawings' || pathname === '/api/gallery-editor' || pathname === '/api/status' || pathname === '/api/presets' || method === 'PUT';
+    const sender = ['/api/activity','/api/push','/api/view'].includes(pathname) || pathname === '/api/drawings' || pathname === '/api/gallery-editor' || pathname === '/api/status' || pathname === '/api/presets' || method === 'PUT';
     const access = sender
       ? senderAuthorized(request, env.SENDER_TOKEN)
       : authorized(request, env.DEVICE_TOKEN);
     if (!access) {
       return reply(401, { 'WWW-Authenticate': 'Bearer' });
     }
-    if (pathname === '/api/drawing' && method === 'POST') return receiveDrawing(request, env.FRAMES);
+    const emit = (kind,id) => {
+      const task=notify(env.FRAMES,new URL(request.url).origin,kind,id).catch(()=>console.warn('Activity delivery failed'));
+      ctx?.waitUntil(task);
+    };
+    if (pathname === '/api/activity' && method==='GET') return activity(env.FRAMES);
+    if (pathname === '/api/push' && ['GET','PUT'].includes(method)) return push(request,env.FRAMES,readBody);
+    if ((pathname==='/api/screen' && method==='POST') || (pathname==='/api/view' && ['GET','PUT'].includes(method)))
+      return screen(request,env.FRAMES,readBody);
+    if (pathname === '/api/drawing' && method === 'POST') return receiveDrawing(request, env.FRAMES, emit);
     if (pathname === '/api/drawings' && method === 'GET') return readDrawing(request, env.FRAMES);
     if (pathname === '/api/renew' && method === 'PUT') return renewFrame(request, env.FRAMES);
     if (pathname === '/api/gallery' && method === 'PUT') return putGallery(request, env.FRAMES);
@@ -583,8 +596,8 @@ export default {
     if (pathname === '/api/device' && method === 'POST') return deviceStatus(request, env);
     if (pathname === '/api/presets' && (method === 'GET' || method === 'POST')) return presets(request, env.FRAMES);
     if (pathname === '/api/displayed' && method === 'POST') return acknowledge(request, env.FRAMES, receiptKey);
-    if (pathname === '/api/opened' && method === 'POST') return acknowledge(request, env.FRAMES, openedKey);
-    if (pathname === '/api/heart' && method === 'POST') return acknowledge(request, env.FRAMES, heartKey);
+    if (pathname === '/api/opened' && method === 'POST') return acknowledge(request, env.FRAMES, openedKey, emit);
+    if (pathname === '/api/heart' && method === 'POST') return acknowledge(request, env.FRAMES, heartKey, emit);
     return reply(404);
   },
 };

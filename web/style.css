@@ -96,3 +96,11 @@ button { font: inherit; font-weight: 700; cursor: pointer; }
 #drawing-paper { aspect-ratio: 5 / 3; margin-top: 12px; border: 1px solid var(--line); }
 #drawing-panel [hidden] { display: none; }
 #drawing-panel p { margin: 8px 0; font-size: .9rem; }
+#support { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 18px; }
+#support p, #activity, #drawing-panel summary { font-size: .86rem; line-height: 1.5; margin: 10px 0; color: var(--muted); }
+#watch { border: 0; padding: 12px 15px; border-radius: 10px; color: white; background: var(--wine); }
+#support [hidden], #support[hidden] { display: none; }
+#mirror { background: black; image-rendering: pixelated; }
+#activity { padding-left: 0; list-style: none; }
+#drawing-panel summary, #watch { cursor:pointer; }
+#save-ink { color:var(--wine); padding: 8px; }

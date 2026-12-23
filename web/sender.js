@@ -326,7 +326,7 @@ async function refreshStatus() {
       render();
       showStatus(status);
       galleryStatus(status.gallery);
-      drawingInbox(status.drawing);
+      drawingInbox(status);
       const device = status.device;
       if (!savingTimezone) timezoneMode.value = status.timezoneMode ?? 'auto';
       if (!savingTimezone && device?.timezone) timezoneStatus.textContent = 'Display time zone · ' + device.timezone;

@@ -1,0 +1,21 @@
+import {test} from 'node:test';
+import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+const source=readFileSync('firmware/ForInes/ForInes.ino','utf8');
+function body(name){
+ const start=source.indexOf('void '+name+'(');
+ if(start<0) throw Error('Missing '+name);
+ return source.slice(start,source.indexOf('\n}',start)+2);
+}
+test('Firmware gestures, sleep, greetings, LEDs and sharing with stubbed hardware',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'clawdy-'));
+ try{
+ const src=readFileSync('tests/hardware.cpp','utf8').replace('// INSERT FIRMWARE',
+ ['updateTrafficLight','updateScreenTime','updateIdleHome','handleGesture'].map(body).join('\n'));
+ writeFileSync(join(dir,'board.cpp'),src);
+ execFileSync(process.env.CXX || 'c++',['-std=c++17','-Ifirmware/ForInes',join(dir,'board.cpp'),'-o',join(dir,'board')]);
+ execFileSync(join(dir,'board'),[],{env:{...process.env,TZ:'UTC'}});
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});
