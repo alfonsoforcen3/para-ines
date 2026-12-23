@@ -4,6 +4,7 @@
 #include "NetworkWait.h"
 #include "Sharing.h"
 #include "Inbox.h"
+#include "Reunion.h"
 Sharing sharing;
 uint32_t nextCapture = 0;
 
@@ -60,7 +61,7 @@ constexpr uint32_t GalleryMagic = 0x50494731; // "PIG1"
 constexpr uint32_t GalleryIntervalMs = 12000;
 constexpr int MaxGalleryBytes = 524288;
 constexpr uint32_t PollInterval = 5000;
-constexpr char FirmwareVersion[] = "para-ines/2026-12-23.6";
+constexpr char FirmwareVersion[] = "para-ines/2026-12-23.7";
 constexpr uint32_t FirmwarePollInterval = 60000;
 
 class Display : public lgfx::LGFX_Device {
@@ -416,6 +417,20 @@ void drawHourglass(int x, int y, uint8_t phase) {
   hourglassSprite.pushSprite(x, y);
 }
 
+void drawTurkishFlag(int x, int y);
+
+// The LCD font lacks emoji. Draw the snow-capped peaks at native resolution.
+void drawMountain(int x, int y) {
+  display.fillTriangle(x+8,y+14,x+16,y+3,x+21,y+14,0x7472);
+  display.fillTriangle(x+13,y+7,x+16,y+3,x+18,y+7,0xdfff);
+  display.fillTriangle(x,y+14,x+9,y,x+18,y+14,0x9d59);
+  display.fillTriangle(x+9,y,x+9,y+14,x+18,y+14,0x53b1);
+  display.fillTriangle(x+5,y+6,x+9,y,x+13,y+6,0xffff);
+  display.fillTriangle(x+7,y+6,x+9,y+9,x+10,y+6,0xffff);
+  display.fillTriangle(x,y+14,x+5,y+11,x+12,y+14,0x656c);
+  display.fillTriangle(x+7,y+14,x+16,y+11,x+21,y+14,0x454e);
+}
+
 void drawReunionTime() {
   if (!hasActiveReunion()) return;
   if (!countdownSprite.getBuffer()) {
@@ -423,8 +438,17 @@ void drawReunionTime() {
     if (!countdownSprite.createSprite(144, 18)) return;
   }
   const time_t now = time(nullptr);
+  const auto stage = reunionStage(reunionEpoch, now);
+  // A fresh banner and the exact cutover both need the icon painted.
+  if (lastCountdownSecond < 0 ||
+      stage.mountain != reunionStage(reunionEpoch, lastCountdownSecond).mountain) {
+    const int y = reunionPillY() + 6;
+    display.fillRect(233, y-1, 23, 17, 0x18c3);
+    if (stage.mountain) drawMountain(234, y);
+    else drawTurkishFlag(234, y);
+  }
   lastCountdownSecond = now;
-  const int64_t remaining = reunionEpoch - static_cast<int64_t>(now);
+  const int64_t remaining = stage.target - static_cast<int64_t>(now);
   char label[32];
   if (remaining > 0) {
     const long d = remaining / 86400;
@@ -475,8 +499,8 @@ void drawReunionBanner() {
   display.fillRoundRect(59, py, 202, 26, 8, 0x18c3);
   display.drawRoundRect(59, py, 202, 26, 8, 0x5269);
   drawHourglass(65, py + 4, hourglassFrame);
+  lastCountdownSecond = -1;
   drawReunionTime();
-  drawTurkishFlag(234, py + 6);
   nextHourglassTick = millis() + (hourglassFrame < 4 ? 420 : hourglassFrame == 4 ? 350 : 160);
 }
 

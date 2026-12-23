@@ -30,3 +30,13 @@ test('Actual strip uploader preserves every RGB565 pixel and aborts on touch or 
    execFileSync(join(dir,'strips'));
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
+
+test('Mountain countdown switches to Turkey at 09:00 Madrid with no redraw or network required',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'clawdy-reunion-'));
+ try{
+   const src=readFileSync('tests/reunion.cpp','utf8').replace('// INSERT CLOCK',body('drawReunionTime'));
+   writeFileSync(join(dir,'clock.cpp'),src);
+   execFileSync(process.env.CXX || 'c++',['-std=c++17','-Ifirmware/ForInes',join(dir,'clock.cpp'),'-o',join(dir,'clock')]);
+   execFileSync(join(dir,'clock'));
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});
