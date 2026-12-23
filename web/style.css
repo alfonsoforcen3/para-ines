@@ -104,3 +104,10 @@ button { font: inherit; font-weight: 700; cursor: pointer; }
 #activity { padding-left: 0; list-style: none; }
 #drawing-panel summary, #watch { cursor:pointer; }
 #save-ink { color:var(--wine); padding: 8px; }
+#remote-panel { margin: 12px 0; padding: 12px; background: #f7efe9; border-radius: 10px; }
+#remote-panel label { display:flex; align-items:center; gap:8px; cursor:pointer; }
+#control { accent-color:var(--wine); width:20px; height:20px; }
+#remote-panel p { margin-bottom:0; }
+#mirror.interactive { cursor:crosshair; touch-action:none; outline:2px solid var(--wine); user-select:none; -webkit-touch-callout:none; }
+#wake-board { background:white; border:1px solid var(--wine); color:var(--wine); padding:9px 12px; margin-top:10px; border-radius:8px; }
+#inbox-count { font-size:.84rem; margin-top:6px; }

@@ -1,3 +1,4 @@
+import {pendingGesture} from './controls.mjs';
 import {buildPushPayload} from '@block65/webcrypto-web-push';
 
 const key = 'support/current';
@@ -25,7 +26,8 @@ export async function screen(request,bucket,readBody) {
   }
   if (!id || id !== m?.id || Number(m.until) <= Date.now()) return empty(409);
   if (request.method === 'GET') return new Response(old.body,{headers:{...headers,
-    'Content-Type':'application/octet-stream','X-Screen':m.state,'X-Time':m.time || '0'}});
+    'Content-Type':'application/octet-stream','X-Screen':m.state,'X-Time':m.time || '0',
+    'X-View':m.view || '', 'X-Ack':m.ack || '', 'X-Result':m.result || ''}});
   const state = request.method === 'PUT' ? 'stopped' : request.headers.get('X-Screen');
   if (state === 'stopped') return empty(await save(bucket,old,'',{}) ? 204 : 409);
   if (!['off','home','envelope','message','grid','photo','greeting'].includes(state)) return empty(400);
@@ -33,7 +35,14 @@ export async function screen(request,bucket,readBody) {
   const data = await readBody(request,320*240*2);
   if (state === 'off' ? data?.length !== 1 : ![19200,153600].includes(data?.length)) return empty(400);
   if (request.headers.has('Content-Length') && Number(request.headers.get('Content-Length')) !== data.length) return empty(400);
-  return empty(await save(bucket,old,data,{...m,time:String(Date.now()),state}) ? 204 : 409);
+  const view=request.headers.get('X-View')||'';
+  const ack=request.headers.get('X-Ack')||'';
+  const result=request.headers.get('X-Result')||'';
+  if((view && !/^[0-9]{1,10}$/.test(view)) || (ack && !/^[a-f0-9]{8}$/.test(ack)) ||
+     !['','applied','local'].includes(result))return empty(400);
+  const next={...m,time:String(Date.now()),state,view,ack,result};
+  if(!await save(bucket,old,data,next)) return empty(409);
+  return new Response(null,{status:204,headers:{...headers,...await pendingGesture(bucket,next)}});
 }
 
 const base64 = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');

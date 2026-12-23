@@ -159,3 +159,59 @@ test('Native panel bytes survive relay and a partial upload cannot replace them'
  const r=await call('view','GET',undefined,headers);
  assert.deepEqual(Buffer.from(await r.arrayBuffer()),panel);
 });
+test('History holds newest 25, includes existing frame, and never overwrites latest or receipts',async()=>{
+ const {call,board,store}=fixture();
+ const data=Buffer.alloc(153606);
+ data[153601]=1;
+ let etag;
+ for(let i=1;i<=27;i++){
+   data[1]=i;
+   etag=(await (await call('frame','PUT',data)).json()).etag;
+ }
+ assert.equal([...store.keys()].filter(k=>k.startsWith('messages/')).length,24);
+ const get=i=>board('history','GET',undefined,{'If-Match':etag,'X-Message':String(i)});
+ await code(call('history'),401);
+ await code(board('history','GET',undefined,{'If-Match':'old','X-Message':'1'}),409);
+ await code(get(25),404);
+ for(const i of [1,2,24,1]){
+   const r=await get(i);
+   assert.equal((await r.bytes())[1],27-i);
+ }
+ const r=await board('frame','GET',undefined,{'If-None-Match':etag});
+ assert.equal(r.status,304);assert.equal(r.headers.get('X-History'),'24');
+ const status=await (await call('status')).json();
+ assert.equal(status.messageCount,25);assert.equal(status.latest,etag);
+ assert.equal(status.opened,false);assert.equal(status.hearted,false);
+});
+test('Historical albums survive full download and fit first photo on low flash',async()=>{
+ const {call,board}=fixture();
+ const album=Buffer.alloc(153606+117600);album[150]=100;
+ await code(call('frame','PUT',album),201);
+ const {etag}=await (await call('frame','PUT',Buffer.alloc(153601))).json();
+ const load=space=>board('history','GET',undefined,{'X-Space':String(space),'X-Message':'1','If-Match':etag});
+ assert.deepEqual(Buffer.from(await (await load(400000)).arrayBuffer()),album);
+ assert.deepEqual(Buffer.from(await (await load(160000)).arrayBuffer()),album.subarray(0,153601));
+ await code(load(1024),413);
+});
+test('Remote control is sender-only, session- and view-bound, and acknowledged once',async()=>{
+ const {call,board,store}=fixture();
+ const {id}=await(await call('view','PUT')).json();
+ const h={'X-Share':id};
+ const post=(view,extra={})=>board('screen','POST',Buffer.alloc(153600),{...h,'X-View':view,'X-Screen':'home',...extra});
+ const tap=(view,x=180)=>call('gesture','PUT',JSON.stringify({x,y:100,toX:20,toY:105,view}),h);
+ await code(board('gesture','PUT','{}',h),401);
+ await code(tap('1'),409);
+ await code(post('1'));
+ await code(tap('0'),409);await code(tap('1',320),400);
+ await code(tap('1'),202);await code(tap('1'),409);
+ assert.equal((await post('2')).headers.get('X-Gesture'),null);
+ store.get('support/gesture').customMetadata.until='1';
+ const {id:ack}=await (await tap('2')).json();
+ assert.equal((await post('2')).headers.get('X-Gesture'),ack+',180,100,20,105');
+ const result=await post('3',{'X-Ack':ack,'X-Result':'applied'});
+ assert.equal(result.headers.get('X-Gesture'),null);
+ const read=await call('view','GET',undefined,h);
+ assert.equal(read.headers.get('X-Ack'),ack);
+ await code(call('view','PUT',undefined,h));
+ await code(tap('3'),409);
+});

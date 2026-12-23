@@ -3,6 +3,7 @@
 #include <HTTPClient.h>
 #include "NetworkWait.h"
 #include "Sharing.h"
+#include "Inbox.h"
 Sharing sharing;
 uint32_t nextCapture = 0;
 
@@ -59,7 +60,7 @@ constexpr uint32_t GalleryMagic = 0x50494731; // "PIG1"
 constexpr uint32_t GalleryIntervalMs = 12000;
 constexpr int MaxGalleryBytes = 524288;
 constexpr uint32_t PollInterval = 5000;
-constexpr char FirmwareVersion[] = "para-ines/2026-12-23.4";
+constexpr char FirmwareVersion[] = "para-ines/2026-12-23.6";
 constexpr uint32_t FirmwarePollInterval = 60000;
 
 class Display : public lgfx::LGFX_Device {
@@ -152,6 +153,26 @@ int gridPage = -1, nextTile = 0;
 constexpr int Tiles = 12;
 uint32_t lastInteraction = 0;
 bool lightUnread = false;
+Inbox inbox;
+constexpr char HistoryFile[] = "/history.frame";
+bool remoteInput = false, remotePreview = false, remoteGreeting = false;
+uint32_t viewGeneration = 1;
+String gestureAck, gestureResult;
+
+void restoreLatest() {
+  inbox.requested = -1;
+  if (inbox.index) {
+    options = inbox.latestOptions;
+    targetDay = inbox.latestDay;
+    slideCount = inbox.latestCount;
+    revealed = inbox.latestOpen;
+    inbox.index = 0;
+    slide = 0;
+    LittleFS.remove(HistoryFile);
+  }
+  if (remotePreview) { revealed = false; remotePreview = false; slide = 0; }
+}
+
 int startX, startY, lastX, lastY;
 uint32_t wakeUntil = 0;
 long renderedDay = -1;
@@ -249,7 +270,7 @@ void updateTrafficLight() {
   if (now > 1700000000 && hour >= 8 && hour < 22) {
     if (lightMode == "auto") {
       if (lightUnread && currentEtag.startsWith("\"amber-")) state = "amber";
-      else if (lightUnread && (options & ImportantFlag)) state = "blink";
+      else if (lightUnread && ((inbox.index ? inbox.latestOptions : options) & ImportantFlag)) state = "blink";
       else if (lightUnread || unreadPhotos) state = "green";
     } else if (lightMode == "amber" || lightMode == "green" || lightMode == "red" || lightMode == "blink") {
       state = lightMode.c_str();
@@ -280,7 +301,7 @@ void updateTrafficLight() {
 }
 
 void markLightRead() {
-  if (!lightUnread) return;
+  if (!lightUnread || inbox.index || remoteInput || remotePreview) return;
   lightUnread = false;
   if (!(options & EnvelopeFlag)) settings.putString("lightRead", currentEtag);
 }
@@ -569,7 +590,6 @@ void drawGalleryHeart() {
 }
 
 void drawGalleryArrows() {
-  if (galleryCount < 2) return;
   constexpr uint16_t Bg = 0x2104;
   constexpr uint16_t Border = 0x5269;
   constexpr uint16_t Arrow = 0xff75;
@@ -684,13 +704,13 @@ bool drawGalleryPhoto(uint16_t index) {
   display.fillRoundRect(143, 6, 34, 32, 8, 0x2104);
   for (int i = 0; i < 4; i++)
     display.fillRect(151 + (i % 2) * 10, 13 + (i / 2) * 10, 8, 8, 0xff75);
-  if (index < 64 && (unreadPhotos & (1ULL << index)) && !asleep && !greetingKind) {
+  if (!remoteInput && index < 64 && (unreadPhotos & (1ULL << index)) && !asleep && !greetingKind) {
     unreadPhotos &= ~(1ULL << index);
     settings.putULong64("newPhotos", unreadPhotos);
   }
   if (hasActiveReunion()) drawReunionBanner();
   replyButton();
-  drawGalleryArrows();
+  if (galleryCount > 1) drawGalleryArrows();
   drawGalleryHeart();
   drawScreenOffButton();
   drawBackButton();
@@ -716,7 +736,7 @@ void updateGallery() {
     }
     return;
   }
-  if (galleryCount < 2) return;
+  if (galleryCount < 2 || sharing.active) return;
   if (static_cast<int32_t>(millis() - nextGallerySlide) < 0) return;
   galleryIndex = (galleryIndex + 1) % galleryCount;
   if (!drawGalleryPhoto(galleryIndex)) nextGallerySlide = millis() + 3000;
@@ -755,7 +775,7 @@ void landingScreen(const char *detail, bool showTitle, bool envelope, bool home)
     display.drawLine(133, envY + 1, 160, envY + 20, 0xff75);
     display.drawLine(187, envY + 1, 160, envY + 20, 0xff75);
     if (showTitle) {
-      display.setFont(&fonts::lgfxJapanMinchoP_28);
+      display.setFont(&fonts::lgfxJapanMinchoP_24);
       display.drawString("Para Inés", Width / 2, showReunion ? 100 : 108);
     }
     display.setFont(&fonts::FreeSans9pt7b);
@@ -764,7 +784,7 @@ void landingScreen(const char *detail, bool showTitle, bool envelope, bool home)
     drawScreenOffButton();
   } else {
     if (showTitle) {
-      display.setFont(&fonts::lgfxJapanMinchoP_28);
+      display.setFont(&fonts::lgfxJapanMinchoP_24);
       const int tw = display.textWidth("Para Inés");
       const int titleY = showReunion ? 62 : 96;
       const int tx = (Width - 28) / 2;
@@ -815,7 +835,7 @@ void drawGreeting() {
   }
   display.setTextColor(foreground);
   display.setTextDatum(middle_center);
-  display.setFont(&fonts::lgfxJapanMinchoP_28);
+  display.setFont(&fonts::lgfxJapanMinchoP_24);
   display.drawString(morning ? "Buenos días" : "Buenas noches", Width / 2, 108);
   display.drawString(morning ? "Pani" : "Pilupina", Width / 2, 146);
   display.setFont(&fonts::Font2);
@@ -893,6 +913,16 @@ long localDay(time_t now) {
   return day;
 }
 
+void messageNavigation() {
+  if (!inbox.older) return;
+  drawGalleryArrows();
+  display.fillRoundRect(127, 215, 66, 21, 5, 0x2104);
+  display.setFont(&fonts::Font2);
+  display.setTextDatum(middle_center);
+  display.setTextColor(0xffff);
+  display.drawString(String(inbox.older+1-inbox.index)+"/"+String(inbox.older+1),160,225);
+}
+
 void drawControls() {
   if (drawing) return;
   replyButton();
@@ -907,13 +937,15 @@ void drawControls() {
     display.setFont(&fonts::Font2);
     display.drawString(label, 132, 26);
   }
-  display.fillRoundRect(260, 10, 48, 42, 12, 0x590b);
-  const bool sent = lastHeart == currentEtag;
-  const uint16_t heart = sent || pendingHeart == currentEtag ? 0xf24d : 0xff5d;
-  display.fillCircle(279, 26, 6, heart);
-  display.fillCircle(289, 26, 6, heart);
-  display.fillTriangle(273, 28, 295, 28, 284, 40, heart);
-
+  if (!inbox.index) {
+    display.fillRoundRect(260, 10, 48, 42, 12, 0x590b);
+    const bool sent = lastHeart == currentEtag;
+    const uint16_t heart = sent || pendingHeart == currentEtag ? 0xf24d : 0xff5d;
+    display.fillCircle(279, 26, 6, heart);
+    display.fillCircle(289, 26, 6, heart);
+    display.fillTriangle(273, 28, 295, 28, 284, 40, heart);
+  }
+  messageNavigation();
   if (slideCount > 1 && !(options & AnimationFlag)) {
     display.fillRoundRect(200, 12, 36, 23, 7, 0x2104);
     display.setTextColor(0xffff);
@@ -951,20 +983,21 @@ bool paintSlide(const char *reason) {
   if (!revealed) {
     landingScreen("Toca para abrir", !(options & TitleFlag), true);
     if ((options & TitleFlag) && !paintEnvelopeTitle()) return false;
+    messageNavigation();
 #if defined(FOR_INES_TEST_GESTURES)
     Serial.printf("ENVELOPE %s\n", currentEtag.c_str());
 #endif
     return true;
   }
 
-  auto file = LittleFS.open(CurrentFile, "r");
+  auto file = LittleFS.open(inbox.index ? HistoryFile : CurrentFile, "r");
   const bool extra = slide > 0;
   const bool animated = options & AnimationFlag;
   const int sourceWidth = extra ? (animated ? GifWidth : SlideWidth) : Width;
   const int sourceHeight = extra ? (animated ? GifHeight : SlideHeight) : Height;
   const size_t offset = extra ? FrameSize + OptionsSize + ((options & TitleFlag) ? TitleSize : 0) +
       (slide - 1) * sourceWidth * sourceHeight * 2 : 1;
-  if (!file || !file.seek(currentEtag.length() + 1 + offset)) return false;
+  if (!file || !file.seek((inbox.index ? 0 : currentEtag.length() + 1) + offset)) return false;
 
   constexpr int CheckX[] = {5, 105, 245, 314};
   constexpr int CheckY[] = {7, 81, 163, 233};
@@ -1021,6 +1054,8 @@ bool paintSlide(const char *reason) {
 }
 
 bool drawSavedFrame(bool chime) {
+  restoreLatest();
+  ++viewGeneration;
   auto file = LittleFS.open(CurrentFile, "r");
   const String etag = file.readStringUntil('\n');
   const int size = file.size() - file.position();
@@ -1078,14 +1113,17 @@ void updateScreenTime() {
       if (minuteOfDay < MorningStart) periodDay--;
     }
   }
+  if (!sharing.active) remoteGreeting = false;
   if (period != previousGreetingPeriod || periodDay != previousGreetingDay) {
+    remoteGreeting = false;
     if (period) screenOff = false;
     previousGreetingPeriod = period;
     previousGreetingDay = periodDay;
   }
-  const uint8_t nextGreeting = period &&
+  const uint8_t nextGreeting = !remoteGreeting && period &&
     (period == 1 ? morningDismissed : nightDismissed) != periodDay ? period : 0;
   const bool greetingChanged = greetingKind != nextGreeting || greetingDay != periodDay;
+  if (greetingChanged) ++viewGeneration;
   greetingKind = nextGreeting;
   greetingDay = periodDay;
   const bool wakeOverride = wakeUntil && static_cast<int32_t>(wakeUntil - millis()) > 0;
@@ -1093,6 +1131,7 @@ void updateScreenTime() {
   const bool sleep = screenOff ||
     ((options & 2) && (hour >= 22 || hour < 8) && !wakeOverride && !greetingKind);
   if (sleep != asleep) {
+    ++viewGeneration;
     asleep = sleep;
     digitalWrite(Backlight, asleep ? LOW : HIGH);
 #if defined(FOR_INES_TEST_GESTURES)
@@ -1114,11 +1153,14 @@ void updateIdleHome() {
   if (viewingHome || viewingGallery || !revealed || asleep || touchDown || greetingKind || currentEtag.isEmpty() ||
       static_cast<uint32_t>(millis() - lastInteraction) < 300000) return;
   markLightRead();
+  restoreLatest();
+  ++viewGeneration;
   viewingHome = true;
   paintSlide("idle-home");
 }
 
 void refreshSharingBanner() {
+  if (!sharing.active && remotePreview) restoreLatest();
   if (drawing || showingNetwork) return;
   if (sharing.active) {
     if (asleep || screenOff) return;
@@ -1151,6 +1193,9 @@ void handleGesture(int x, int y, int dx, int dy) {
     nextCapture = 0;
     return;
   }
+  if (inbox.busy) return;
+  // A physical interaction supersedes deferred navigation from the dashboard.
+  if (!remoteInput) inbox.requested = -1;
   if (onHomeMenu && homeWifiVisible && tap && x >= 274 && y < 48) {
     if (showingNetwork) networkShownAt = millis() - 6000;
     else showNetworkName();
@@ -1194,6 +1239,7 @@ void handleGesture(int x, int y, int dx, int dy) {
   }
   if (greetingKind) {
     if (abs(dx) > 25 || abs(dy) > 25) return;
+    if (remoteInput) { remoteGreeting = true; updateScreenTime(); return; }
     if (greetingKind == 1) {
       morningDismissed = greetingDay;
       settings.putLong("morningRead", greetingDay);
@@ -1205,6 +1251,13 @@ void handleGesture(int x, int y, int dx, int dy) {
     Serial.println("GREETING dismissed");
 #endif
     updateScreenTime();
+    return;
+  }
+  const bool edge = tap && y >= 76 && y <= 164 && (x <= 40 || x >= 280);
+  const bool swipe = abs(dx) > 45 && abs(dx) > 2 * abs(dy);
+  if (!onHomeMenu && !viewingGallery && inbox.older &&
+      (edge || (swipe && (!revealed || slideCount == 1 || (options & AnimationFlag))))) {
+    inbox.requested = inbox.adjacent(edge ? x <= 40 : dx > 0);
     return;
   }
   if (abs(dx) > 45 && abs(dx) > 2 * abs(dy)) {
@@ -1273,6 +1326,7 @@ void handleGesture(int x, int y, int dx, int dy) {
       revealed = false;
       return;
     }
+    if (remoteInput) { remotePreview = true; return; }
     settings.putString("revealed", currentEtag);
     markLightRead();
     pendingOpened = currentEtag;
@@ -1281,9 +1335,10 @@ void handleGesture(int x, int y, int dx, int dy) {
 #endif
   } else if (x >= BackButtonX - 5 && x < Width && y >= BackButtonY - 5 && y < Height) {
     markLightRead();
+    restoreLatest();
     viewingHome = true;
     paintSlide("back");
-  } else if (x >= 252 && y <= 62 && lastHeart != currentEtag && pendingHeart != currentEtag) {
+  } else if (!inbox.index && x >= 252 && y <= 62 && lastHeart != currentEtag && pendingHeart != currentEtag) {
     markLightRead();
     pendingHeart = currentEtag;
     settings.putString("heart", pendingHeart);
@@ -1294,6 +1349,21 @@ void handleGesture(int x, int y, int dx, int dy) {
   }
 }
 
+// Only the real touchscreen can send reactions, draw a reply or reveal network details.
+bool applyRemote(int x,int y,int dx,int dy) {
+  if (!sharing.active || drawing || showingNetwork || touchDown || inbox.busy) return false;
+  const bool home = !greetingKind && !viewingGallery && (viewingHome || currentEtag.isEmpty());
+  if (!asleep && y < 48 && ((home && x >= 274) ||
+      (homeWifiVisible ? (x >= 80 && x < 240) : (x >= 74 && x < 130)))) return false;
+  if (!asleep && !home && !greetingKind && gridPage < 0 && (viewingGallery || revealed) &&
+      ((x < 72 && y < 48) || (x >= 252 && y <= 62))) return false;
+  remoteInput = true;
+  handleGesture(x,y,dx,dy);
+  remoteInput = false;
+  ++viewGeneration;
+  return true;
+}
+
 void readTouch() {
   uint16_t x, y;
   if (display.getTouch(&x, &y) && x < Width && y < Height) {
@@ -1302,6 +1372,7 @@ void readTouch() {
       else inkLine(x, y, x, y);
     }
     if (!touchDown) {
+      ++viewGeneration;
       startX = x;
       startY = y;
       touchDown = true;
@@ -1311,6 +1382,16 @@ void readTouch() {
     lastY = y;
   } else if (touchDown) {
     touchDown = false;
+    if (remotePreview && !drawing && !asleep) {
+      // The stop button must work on the first tap, even during a preview.
+      if (startY < 42 && startX >= 74 && startX < 130 && sharing.active) {
+        sharing.stop();
+        nextCapture = 0;
+      }
+      restoreLatest();
+      paintSlide("local");
+      return;
+    }
     if (drawing) padAction(startX, startY);
     else handleGesture(startX, startY, lastX - startX, lastY - startY);
   }
@@ -1324,7 +1405,7 @@ void finishHeart(String etag, bool accepted) {
   }
   pendingHeart = "";
   settings.remove("heart");
-  if (currentEtag == etag && revealed && !viewingHome) drawControls();
+  if (currentEtag == etag && revealed && !viewingHome && !viewingGallery && !greetingKind && !inbox.index) drawControls();
 }
 
 // Do not run network polling or serial provisioning recursively here.
@@ -1347,7 +1428,7 @@ void serviceDisplay() {
   updateHourglass();
   updateTrafficLight();
   updateHomeWifi();
-  if (revealed && !viewingHome && !asleep && !greetingKind && (options & AnimationFlag) &&
+  if (!inbox.busy && revealed && !viewingHome && !viewingGallery && !asleep && !greetingKind && (options & AnimationFlag) &&
       static_cast<int32_t>(millis() - nextAnimationFrame) >= 0) {
     slide = (slide + 1) % slideCount;
     if (!paintSlide("gif")) nextAnimationFrame = millis() + 1500;
@@ -1716,6 +1797,66 @@ public:
   }
 };
 
+void browseMessage() {
+  const int wanted = inbox.requested;
+  if (wanted < 0) return;
+  inbox.requested = -1;
+  if (drawing || viewingHome || viewingGallery || asleep || greetingKind) return;
+  ++viewGeneration;
+  if (wanted == 0) {
+    restoreLatest();
+    paintSlide("latest");
+    return;
+  }
+  inbox.busy = true;
+  padButton(100, 195, 120, "Cargando...");
+  LittleFS.remove(HistoryFile);
+  NetworkClientSecure client;
+  HTTPClient http;
+  bool ok = WiFi.status()==WL_CONNECTED && connectRequest(http,client,"/api/history");
+  uint8_t meta[OptionsSize]={};
+  int size=0;
+  if (ok) {
+    http.addHeader("If-Match", currentEtag);
+    http.addHeader("X-Message", String(wanted));
+    const int space = int(LittleFS.totalBytes())-int(LittleFS.usedBytes())-24576;
+    http.addHeader("X-Space",String(space));
+    ok = getResponse(http)==200;
+    size=http.getSize();
+    ok = ok && validFrameSize(size) && size<=space;
+    if (ok) {
+      auto f=LittleFS.open(HistoryFile,"w");
+      ok = f && downloadTo(http,f)==size;
+      f.close();
+      auto check=LittleFS.open(HistoryFile,"r");
+      ok = ok && check && int(check.size())==size && readFrameOptions(check,0,size,meta);
+    }
+  }
+  inbox.busy=false;
+  if (!ok || greetingKind || asleep || viewingHome) {
+    restoreLatest();
+    LittleFS.remove(HistoryFile);
+    paintSlide("history-error");
+    if (!greetingKind && !asleep && !viewingHome) padButton(65,195,190,"Sin acceso al mensaje");
+    return;
+  }
+  if (!inbox.index) {
+    inbox.latestOpen = revealed && !remotePreview;
+    inbox.latestOptions=options;
+    inbox.latestDay=targetDay;
+    inbox.latestCount=slideCount;
+  }
+  remotePreview=false;
+  inbox.index=wanted;
+  options=(meta[0] & ~2) | (inbox.latestOptions & 2);
+  targetDay=(uint32_t(meta[1])<<24)|(uint32_t(meta[2])<<16)|(uint32_t(meta[3])<<8)|meta[4];
+  slide=0;
+  const int extra=size-FrameSize-OptionsSize-((options&TitleFlag)?TitleSize:0);
+  slideCount=size==FrameSize ? 1 : 1+extra/((options&AnimationFlag)?GifFrameSize:SlideSize);
+  revealed=true;
+  paintSlide("history");
+}
+
 void shareScreen() {
   if ((!sharing.active && sharing.stopped.isEmpty()) || drawing || showingNetwork ||
       (nextCapture && int32_t(millis() - nextCapture) < 0)) return;
@@ -1730,12 +1871,27 @@ void shareScreen() {
     greetingKind ? "greeting" : viewingGallery ? (gridPage >= 0 ? "grid" : "photo") :
     homeWifiVisible ? "home" : revealed ? "message" : "envelope";
   http.addHeader("X-Screen", state);
+  const uint32_t snapshot = viewGeneration;
+  http.addHeader("X-View",String(snapshot));
+  http.addHeader("X-Ack",gestureAck);
+  http.addHeader("X-Result",gestureResult);
+  const char *keys[]={"X-Gesture"};
+  http.collectHeaders(keys,1);
   const bool capture = stop.isEmpty() && !asleep && !screenOff;
   int result;
   if (capture) result = http.sendPanel();
   else {
     uint8_t empty = 0;
     networkWait.run([&] { result = http.POST(&empty, 1); }, serviceDuringNetwork);
+  }
+  const String cmd=http.header("X-Gesture");
+  if (result==204 && stop.isEmpty() && sharing.id==session && cmd.length()>8 && cmd.substring(0,8)!=gestureAck) {
+    int x,y,u,v;
+    gestureAck=cmd.substring(0,8);
+    const bool valid=snapshot==viewGeneration && sscanf(cmd.c_str()+8,",%d,%d,%d,%d",&x,&y,&u,&v)==4 &&
+      x>=0 && x<Width && y>=0 && y<Height && u>=0 && u<Width && v>=0 && v<Height;
+    gestureResult=valid && applyRemote(x,y,u-x,v-y) ? "applied":"local";
+    nextCapture=0;
   }
   if (!stop.isEmpty() && sharing.stopped == stop && (result == 204 || result == 409)) sharing.stopped = "";
   if (result == 409 && sharing.id == session) {
@@ -1754,14 +1910,24 @@ void pollFrame() {
     http.addHeader("X-Display-State", hasActiveReunion() ? "home-unread-amber-timer" : "home-unread-amber");
   }
   if (!locationZone.isEmpty()) http.addHeader("X-Device-Timezone", locationZone);
-  const char *headers[] = {"ETag", "X-Light-Mode", "X-Timezone", "X-Timezone-Rule", "X-Reunion-At", "X-Gallery", "X-Share"};
-  http.collectHeaders(headers, 7);
+  const char *headers[] = {"ETag", "X-Light-Mode", "X-Timezone", "X-Timezone-Rule", "X-Reunion-At", "X-Gallery", "X-Share", "X-History"};
+  http.collectHeaders(headers, 8);
   if (!currentEtag.isEmpty()) http.addHeader("If-None-Match", currentEtag);
 
   const int result = getResponse(http);
   if (result == 200 || result == 204 || result == 304) {
+    const int older=constrain(http.header("X-History").toInt(),0L,24L);
+    if (result==304 && inbox.older!=older) {
+      inbox.older=older;
+      if (!viewingHome && !viewingGallery && !greetingKind && !drawing) paintSlide("history-count");
+    }
     const String offer = http.header("X-Share");
     if (offer != sharing.id && (offer.isEmpty() || offer != sharing.stopped)) {
+      if (remotePreview) restoreLatest();
+      remoteGreeting = false;
+      gestureAck = "";
+      gestureResult = "";
+      viewGeneration = esp_random();
       sharing.offer(offer, millis());
       nextCapture = 0;
       sharing.stopped = "";
@@ -1788,6 +1954,8 @@ void pollFrame() {
   const String etag = http.header("ETag");
   if (!validEtag(etag)) return;
 
+  if (inbox.index) { restoreLatest(); paintSlide("incoming"); }
+  const int older=constrain(http.header("X-History").toInt(),0L,24L);
   auto staging = LittleFS.open(StagedFile, "w");
   if (!staging || staging.print(etag + "\n") != etag.length() + 1) return;
   const int expected = http.getSize();
@@ -1802,7 +1970,12 @@ void pollFrame() {
 #endif
     return;
   }
-  if (!drawing) pendingAck = commitFrame(etag, received);
+  if (!drawing) {
+    const int previous=inbox.older;
+    inbox.older=older;
+    pendingAck=commitFrame(etag,received);
+    if(!pendingAck) inbox.older=previous;
+  }
   else LittleFS.remove(StagedFile);
 }
 
@@ -2167,6 +2340,7 @@ void setup() {
   // Never format the saved photos during an unconfirmed boot.
   filesystemReady = LittleFS.begin(false);
   if (filesystemReady) {
+    LittleFS.remove(HistoryFile);
     LittleFS.remove(GalleryStagedFile);
     LittleFS.remove(StagedFile);
     galleryHash = galleryDigest(GalleryFile);
@@ -2263,6 +2437,7 @@ void loop() {
     reportDevice();
     nextFirmwarePoll = millis() + (firmwareError.isEmpty() ? FirmwarePollInterval : 300000);
   }
+  if (inbox.requested >= 0 && !touchDown) browseMessage();
   if (connected && !verifyingUpdate) shareScreen();
   delay(8);
 }

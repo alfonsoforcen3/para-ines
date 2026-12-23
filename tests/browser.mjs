@@ -52,7 +52,7 @@ try{
  for(let x=0;x<320;x++)panel.writeUInt16LE(0x07e0,2*(320*17+x));
  for(let y=0;y<240;y++)panel.writeUInt16LE(0x001f,2*(320*y+31));
  panel.writeUInt16LE(0xf800,panel.length-2);
- await board('screen','POST',panel,{'X-Screen':'envelope','X-Share':id});
+ await board('screen','POST',panel,{'X-Screen':'envelope','X-Share':id,'X-View':'13'});
  await page.waitForFunction(()=>document.querySelector('#screen-info').textContent.includes('320 × 240'));
  assert.ok(await page.evaluate(()=>{
    const rgba=document.querySelector('#mirror').getContext('2d').getImageData(0,0,320,240).data;
@@ -64,6 +64,20 @@ try{
    }
    return true;
  }));
+ await page.check('#control');
+ await page.locator('#mirror').scrollIntoViewIfNeeded();
+ const rect=await page.locator('#mirror').boundingBox();
+ const gesture=page.waitForResponse(r=>r.url().endsWith('/api/gesture'));
+ await page.mouse.move(rect.x+rect.width*.82,rect.y+rect.height/2);
+ await page.mouse.down();
+ await page.mouse.move(rect.x+rect.width*.25,rect.y+rect.height/2);
+ await page.mouse.up();
+ assert.equal((await gesture).status(),202);
+ const packet=await board('screen','POST',panel,{'X-Screen':'envelope','X-Share':id,'X-View':'13'});
+ const [ack,x,y,u,v]=packet.headers.get('X-Gesture').split(',');
+ assert.ok(Math.abs(x-262)<=2 && Math.abs(y-120)<=2 && Math.abs(u-80)<=2 && Math.abs(v-120)<=2);
+ await board('screen','POST',panel,{'X-Screen':'message','X-Share':id,'X-View':'14','X-Ack':ack,'X-Result':'applied'});
+ await page.waitForFunction(()=>document.querySelector('#control-note').textContent.includes('Gesture received'));
  await page.click('#watch');
  await page.waitForSelector('#mirror',{state:'hidden'});
  console.log('Share, render real pixel format and close passed');

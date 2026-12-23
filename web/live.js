@@ -53,11 +53,78 @@ const updateSupport=(()=>{
   const ctx=canvas.getContext('2d');
   let image=ctx.createImageData(320,240);
   let active, timer, lastState='';
+  const controls=document.getElementById('remote-panel'), control=document.getElementById('control');
+  const note=document.getElementById('control-note'), wake=document.getElementById('wake-board');
+  const instructions=note.textContent;
+  let view='', lastFrame=0, pending=null, start=null, off=false;
+  function syncControls(){
+    const enabled=control.checked && !!view && !pending;
+    canvas.classList.toggle('interactive',enabled);
+    wake.hidden=!off || !control.checked;
+    wake.disabled=!enabled;
+  }
+  control.onchange=()=>{start=null; if(!pending)note.textContent=instructions;syncControls()};
+  function point(e){
+    const r=canvas.getBoundingClientRect();
+    return [Math.max(0,Math.min(319,Math.floor((e.clientX-r.left)*320/r.width))),
+            Math.max(0,Math.min(239,Math.floor((e.clientY-r.top)*240/r.height)))];
+  }
+  async function sendGesture([x,y],[toX,toY]){
+    if(!active || !view || !control.checked || pending || Date.now()-lastFrame>10000)return;
+    const session=active;
+    const job=pending={id:'',until:Date.now()+17000};
+    note.textContent='Sending to Clawdy…';
+    syncControls();
+    try{
+      const r=await fetch('/api/gesture',{method:'PUT',headers:{'X-Share':session.id,'Content-Type':'application/json'},
+        body:JSON.stringify({x,y,toX,toY,view}),signal:AbortSignal.timeout(6000)});
+      if(!r.ok)throw Error();
+      job.id=(await r.json()).id;
+      if(job===pending)note.textContent='Waiting for Clawdy’s next screen…';
+    }catch{
+      if(job!==pending)return;
+      pending=null;
+      note.textContent='Could not confirm that gesture. Check the next screen before retrying.';
+      syncControls();
+    }
+  }
+  canvas.onpointerdown=e=>{
+    if(!canvas.classList.contains('interactive') || !e.isPrimary || e.button!==0)return;
+    canvas.setPointerCapture(e.pointerId);
+    start={pos:point(e),view,id:e.pointerId};
+    e.preventDefault();
+  };
+  canvas.onpointercancel=()=>{start=null};
+  canvas.onpointerup=e=>{
+    if(start && start.id===e.pointerId && start.view===view)void sendGesture(start.pos,point(e));
+    start=null;
+  };
+  wake.onclick=()=>sendGesture([160,120],[160,120]);
+  function updateView(r,time,state){
+    view=r.headers.get('X-View') || '';
+    lastFrame=time;
+    off=state==='off';
+    controls.hidden=!view;
+    if(pending?.id && pending.id===r.headers.get('X-Ack')){
+      note.textContent=r.headers.get('X-Result')==='applied'?'Gesture received. Tap or swipe again.':'Clawdy kept this action local.';
+      pending=null;
+    } else if(pending && Date.now()>pending.until){
+      pending=null;
+      note.textContent='Gesture expired or the view changed. Check the screen before retrying.';
+    }
+    syncControls();
+  }
   const clear=()=>{canvas.hidden=true;ctx.clearRect(0,0,canvas.width,canvas.height)};
   function finish(text){
     clearTimeout(timer);
     clear();
     active=null;
+    control.checked=false;
+    controls.hidden=true;
+    view='';
+    pending=start=null;
+    note.textContent=instructions;
+    syncControls();
     btn.textContent='View live screen';
     info.textContent=text;
   }
@@ -70,6 +137,7 @@ const updateSupport=(()=>{
       if(r.status===409) return finish('Sharing ended.');
       if(!r.ok) throw Error();
       const state=r.headers.get('X-Screen'), time=Number(r.headers.get('X-Time'));
+      if(state==='waiting' || !time || Date.now()-time>10000){view='';syncControls()}
       if(state==='waiting'){
         info.textContent='Connecting to Clawdy… The screen will appear automatically when the updated board checks in.';
       }else if(!time || Date.now()-time>10000){
@@ -77,6 +145,7 @@ const updateSupport=(()=>{
         info.textContent='No fresh image. Sharing may be paused or Clawdy may be offline.';
       }else if(state==='off'){
         clear();
+        updateView(r,time,state);
         info.textContent='Clawdy’s screen is off.';
       }else{
         const pixels=new Uint8Array(await r.arrayBuffer());
@@ -107,11 +176,13 @@ const updateSupport=(()=>{
         }
         ctx.putImageData(image,0,0);
         canvas.hidden=false;
+        updateView(r,time,state);
         info.textContent=canvas.width+' × '+canvas.height+' · '+state+' · '+new Date(time).toLocaleTimeString();
       }
     }catch{
       if(active!==session)return;
       clear();
+      view='';syncControls();
       info.textContent='Connection interrupted. Retrying…';
     }
     timer=setTimeout(()=>poll(session),1500);

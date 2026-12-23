@@ -91,6 +91,8 @@ const drawingInbox = (() => {
       }
     }
     void activity();
+    const count=status.messageCount || 0;
+    el('inbox-count').textContent=count>1 ? count+' messages in Mensajes · Use the side arrows' : '';
     updateSupport(status.device);
   };
 })();

@@ -1,3 +1,4 @@
+import {gesture} from './controls.mjs';
 import {offer,screen,push,notify,activity} from './live.mjs';
 const frameBytes = 1 + 320 * 240 * 2;
 const slideBytes = 280 * 210 * 2;
@@ -95,9 +96,22 @@ async function putFrame(request, bucket) {
   const revision = crypto.randomUUID();
   const surprise = extra > 0 && Boolean(frame[frameBytes] & 1);
   const bedtime = extra > 0 && Boolean(frame[frameBytes] & 2);
+  // Copy before replacing. Keep the cursor list with the latest frame so
+  // there is no separate index update to lose on a failed send.
+  const prior=await bucket.get(frameKey);
+  let history=[];
+  if(prior){
+    const prev=prior.customMetadata.revision;
+    history=[prev,...historyIds(prior)];
+    await bucket.put('messages/'+prev,await prior.arrayBuffer(),{customMetadata:{revision:prev}});
+  }
   const object = await bucket.put(frameKey, frame, {
-    customMetadata: { revision, surprise: String(surprise), bedtime: String(bedtime) },
+    onlyIf:prior?{etagMatches:prior.etag}:{etagDoesNotMatch:'*'},
+    customMetadata: { revision, surprise: String(surprise), bedtime: String(bedtime),
+      history:history.slice(0,24).join(',') },
   });
+  if(!object)return reply(409);
+  if(history.length>24)await bucket.delete('messages/'+history[24]).catch(()=>{});
   const headers = frameHeaders(object);
   return json({ etag: headers.ETag }, 201, headers);
 }
@@ -412,6 +426,25 @@ async function ackGallery(request, bucket) {
   return reply(204);
 }
 
+function historyIds(frame){
+  return (frame?.customMetadata.history || '').split(',').filter(Boolean);
+}
+async function historicalFrame(request,bucket){
+  const latest=await bucket.head(frameKey);
+  if(!latest || request.headers.get('If-Match')!==frameHeaders(latest).ETag)return reply(409);
+  const index=Number(request.headers.get('X-Message'));
+  const revision=historyIds(latest)[index-1];
+  if(!Number.isInteger(index) || !revision)return reply(404);
+  const item=await bucket.get('messages/'+revision);
+  if(!item)return reply(404);
+  const limit=Number(request.headers.get('X-Space') || maxFrameBytes);
+  if(!Number.isInteger(limit) || limit<frameBytes)return reply(413);
+  const compact=item.size>limit;
+  const body=compact?new Uint8Array(await item.arrayBuffer()).slice(0,frameBytes):item.body;
+  return new Response(body,{headers:{...noStore,...frameHeaders(item),'Content-Type':'application/octet-stream',
+    'Content-Length':String(compact?frameBytes:item.size)}});
+}
+
 async function getFrame(request, bucket) {
   const [share, lightMode, clockHeaders, reunion, gallery] = await Promise.all([
     offer(bucket).catch(()=>""),
@@ -429,7 +462,7 @@ async function getFrame(request, bucket) {
   if (previousTag) {
     const current = await bucket.head(frameKey);
     if (current && previousTag === frameHeaders(current).ETag) {
-      return reply(304, { ...frameHeaders(current), ...lightHeaders });
+      return reply(304, { ...frameHeaders(current), ...lightHeaders, 'X-History':String(historyIds(current).length) });
     }
   }
   const object = await bucket.get(frameKey);
@@ -438,6 +471,7 @@ async function getFrame(request, bucket) {
     headers: {
       ...noStore,
       ...frameHeaders(object),
+      'X-History':String(historyIds(object).length),
       ...lightHeaders,
       'Content-Type': 'application/octet-stream',
       'Content-Length': String(object.size),
@@ -527,6 +561,7 @@ async function status(bucket) {
     getReunion(bucket), bucket.head(galleryKey), bucket.head(galleryReceipt), bucket.head(inboxKey),
   ]);
   return json({
+    messageCount: frame ? 1+historyIds(frame).length : 0,
     drawing: inbox?.customMetadata.id || null,
     gallery: gallery ? {hash: gallery.customMetadata.hash, count: Number(gallery.customMetadata.count),
       installed: installed?.customMetadata.hash === gallery.customMetadata.hash} : null,
@@ -574,6 +609,8 @@ export default {
       const task=notify(env.FRAMES,new URL(request.url).origin,kind,id).catch(()=>console.warn('Activity delivery failed'));
       ctx?.waitUntil(task);
     };
+    if (pathname === '/api/gesture' && method==='PUT') return gesture(request,env.FRAMES,readBody);
+    if (pathname === '/api/history' && method==='GET') return historicalFrame(request,env.FRAMES);
     if (pathname === '/api/activity' && method==='GET') return activity(env.FRAMES);
     if (pathname === '/api/push' && ['GET','PUT'].includes(method)) return push(request,env.FRAMES,readBody);
     if ((pathname==='/api/screen' && method==='POST') || (pathname==='/api/view' && ['GET','PUT'].includes(method)))

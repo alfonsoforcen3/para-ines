@@ -14,3 +14,7 @@ Install Node 24+, a C++17 compiler, then run `npm ci` and `npx playwright instal
 3. Start View live screen. Check automatic start on the next board poll without touching the board. Confirm En vivo appears and stops sharing when tapped. Compare the LCD and dashboard, including orientation, legibility and delay. Check Apagar then wake with one tap. Confirm Wi-Fi names and unfinished sketches stay private. Verify both stop controls, backgrounding the dashboard, inactivity and expiration.
 4. On the next intended note, check the envelope, accents, open, like, Volver, Mensajes and Reply. Reopen the drawing from its notification and navigate both ways. Verify the board retains the correct note through a restart.
 5. On a bench unit test lost Wi-Fi, queued sketches, network fallback, power loss, 05:30/11:00/21:00 transitions, bedtime, 22:00/08:00 lamp limits, midnight, DST, gallery swipes, chime and OTA rollback. Record hardware evidence separately from automated results.
+
+## History and controls
+
+The host harness compiles browseMessage and applyRemote from the sketch. Check the latest sealed message after browsing old notes, albums, low storage, interrupted transfers and wraparound. The local relay tests simulate 27 deliveries, check the archive cap and verify stale view, unauthorized, duplicate, and expired gestures. WebKit sends a scaled pointer drag on a mobile viewport and verifies the board command and its acknowledgement. For physical verification use navigation only, return to the initial view and verify receipts have not changed.

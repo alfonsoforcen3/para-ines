@@ -30,11 +30,17 @@
         </div>
         <p id="delivery" role="status" aria-live="polite">Checking access…</p>
         <p id="opened" role="status" aria-live="polite" hidden></p>
+        <p id="inbox-count" class="hint"></p>
         <p id="reaction" role="status" aria-live="polite" hidden></p>
         <section id="support" hidden>
           <h2>Clawdy’s screen</h2>
           <canvas id="mirror" width="320" height="240" hidden aria-label="Shared screen from Clawdy"></canvas>
           <p id="screen-info"></p>
+          <div id="remote-panel" hidden>
+            <label><input type="checkbox" id="control"> Control Clawdy</label>
+            <p id="control-note" role="status">Tap or swipe the image to navigate. Likes and replies stay with Inés.</p>
+            <button type="button" id="wake-board" hidden>Wake display</button>
+          </div>
           <button type="button" id="watch">View live screen</button>
         </section>
         <section id="drawing-panel" hidden aria-labelledby="drawing-label">

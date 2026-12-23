@@ -6,11 +6,36 @@
 #include <cstdlib>
 struct String:std::string{
  using std::string::string;
+ String()=default;
+ explicit String(int n):std::string(std::to_string(n)){}
  bool isEmpty()const{return empty();}
  bool startsWith(const char*s)const{return find(s)==0;}
 };
 #include "Sharing.h"
 Sharing sharing;
+#include "Inbox.h"
+Inbox inbox;
+bool remoteGreeting=false,remotePreview=false,remoteInput=false;
+uint32_t viewGeneration=1;
+constexpr int FrameSize=153601,OptionsSize=5,SlideSize=117600,TitleSize=26400,GifFrameSize=38400,TitleFlag=8,WL_CONNECTED=1;
+int responseSize=FrameSize+OptionsSize,requestedIndex=0;
+bool truncated=false;
+struct File { operator bool(){return true;} int size(){return responseSize;} void close(){} };
+struct {void remove(const char*){} int totalBytes(){return 917504;} int usedBytes(){return 500000;}
+ File open(const char*,const char*){return File{};}}LittleFS;
+struct {int status(){return WL_CONNECTED;}}WiFi;
+struct NetworkClientSecure{};
+struct HTTPClient {
+ void addHeader(const std::string &k,const String &v){if(k=="X-Message")requestedIndex=std::stoi(v);}
+ int getSize(){return responseSize;}
+};
+bool connectRequest(HTTPClient&,NetworkClientSecure&,const char*){return true;}
+int getResponse(HTTPClient&){return 200;}
+int downloadTo(HTTPClient&,File&){return responseSize-int(truncated);}
+bool validFrameSize(int size){return size>=FrameSize;}
+bool readFrameOptions(File&,int,int,uint8_t *meta){meta[0]=1;return true;}
+const char HistoryFile[]="/history.frame";
+constexpr int EnvelopeFlag=1;
 uint32_t tick=1000,lastInteraction=0,nextCapture=0,wakeUntil=0,networkShownAt=0;
 uint32_t millis(){return tick;}
 time_t simulated=20000LL*86400;
@@ -34,7 +59,7 @@ struct Mock{
  template<typename... A>void putULong64(A...){}
  void fillScreen(int){}
 }settings,Serial,display;
-void drawGreeting(){} void markLightRead(){lightUnread=false;} void drawGalleryHeart(){}
+void drawGreeting(){} void drawGalleryHeart(){}
 void drawControls(){} void blankPad(){} String badge;
 void padButton(int,int,int,const char* label){badge=label;}
 void showNetworkName(){showingNetwork=true;}
@@ -80,6 +105,38 @@ int main(){
  sharing.offer("12345678-1234-1234-1234-123456789014",tick);
  assert(sharing.active && !sharing.expire(tick+299999));assert(sharing.expire(tick+300000));
  assert(!sharing.active);
+ inbox.older=2;
+ tap(260,210);assert(!viewingHome);
+ tap(17,120);assert(inbox.requested==1);
+ browseMessage();assert(inbox.index==1 && requestedIndex==1 && lastPaint=="history");
+ assert(currentEtag=="message1" && inbox.latestOpen && !inbox.busy);
+ tap(303,120);assert(inbox.requested==0);
+ handleGesture(120,120,100,0);assert(inbox.requested==2);
+ responseSize+=SlideSize;browseMessage();
+ assert(inbox.index==2 && requestedIndex==2 && slideCount==2 && inbox.requested==-1);
+ handleGesture(120,120,-100,0);assert(slide==1 && inbox.requested==-1);
+ tap(18,120);assert(inbox.requested==0);
+ browseMessage();assert(inbox.index==0 && revealed && slideCount==1);
+ truncated=true;tap(18,120);browseMessage();assert(inbox.index==0 && lastPaint=="history-error");
+ truncated=false;
+ tap(300,227);assert(viewingHome && inbox.index==0 && revealed);
+ sharing.offer("12345678-1234-1234-1234-123456789015",tick);
+ revealed=false;lightUnread=true;pendingOpened="";pendingHeart="";
+ assert(applyRemote(260,210,0,0) && !viewingHome);
+ assert(applyRemote(16,120,0,0));browseMessage();
+ assert(inbox.index==1 && revealed && lightUnread && pendingOpened.isEmpty());
+ assert(applyRemote(299,120,0,0));browseMessage();
+ assert(inbox.index==0 && !revealed && lightUnread);
+ assert(applyRemote(160,120,0,0) && remotePreview && revealed);
+ assert(pendingOpened.isEmpty() && lightUnread);
+ assert(!applyRemote(289,25,0,0) && pendingHeart.isEmpty());
+ assert(!applyRemote(25,25,0,0) && !drawing);
+ assert(applyRemote(300,224,0,0) && viewingHome && !revealed && lightUnread);
+ assert(!applyRemote(296,20,0,0) && !showingNetwork);
+ touchDown=true;assert(!applyRemote(270,219,0,0));touchDown=false;
+ sharing.stop();assert(!applyRemote(170,210,0,0));
+ tap(260,210);tap(160,120);assert(revealed && pendingOpened==currentEtag);
+ tap(300,227);
  tap(160,215);assert(viewingGallery);
  handleGesture(160,100,-60,0);assert(galleryIndex==1);
  tap(284,20);assert(galleryFavs==2);
