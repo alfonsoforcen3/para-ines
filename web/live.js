@@ -57,7 +57,7 @@ const updateSupport=(()=>{
     clearTimeout(timer);
     clear();
     active=null;
-    btn.textContent='Request screen sharing';
+    btn.textContent='View live screen';
     info.textContent=text;
   }
   async function poll(session){
@@ -70,7 +70,7 @@ const updateSupport=(()=>{
       if(!r.ok) throw Error();
       const state=r.headers.get('X-Screen'), time=Number(r.headers.get('X-Time'));
       if(state==='waiting'){
-        info.textContent='Waiting for Inés to tap “Compartir pantalla” on the Para Inés home screen. The request expires in five minutes.';
+        info.textContent='Connecting to Clawdy… The screen will appear automatically when the updated board checks in.';
       }else if(!time || Date.now()-time>10000){
         clear();
         info.textContent='No fresh image. Sharing may be paused or Clawdy may be offline.';
@@ -125,7 +125,7 @@ const updateSupport=(()=>{
     if(!active && state!==lastState){
       lastState=state;
       info.textContent=(state.endsWith('false')?'No recent board check-in. ':'')+
-        'Inés can approve a five-minute view from Home. Draft drawings and Wi-Fi details stay private.';
+        'Start a five-minute live view. Clawdy shows “En vivo” while connected. Wi-Fi details and draft drawings stay private.';
     }
   };
 })();

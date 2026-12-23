@@ -13,7 +13,7 @@ test('Firmware gestures, sleep, greetings, LEDs and sharing with stubbed hardwar
  const dir=mkdtempSync(join(tmpdir(),'clawdy-'));
  try{
  const src=readFileSync('tests/hardware.cpp','utf8').replace('// INSERT FIRMWARE',
- ['updateTrafficLight','updateScreenTime','updateIdleHome','handleGesture'].map(body).join('\n'));
+ ['updateTrafficLight','updateScreenTime','updateIdleHome','refreshSharingBanner','handleGesture'].map(body).join('\n'));
  writeFileSync(join(dir,'board.cpp'),src);
  execFileSync(process.env.CXX || 'c++',['-std=c++17','-Ifirmware/ForInes',join(dir,'board.cpp'),'-o',join(dir,'board')]);
  execFileSync(join(dir,'board'),[],{env:{...process.env,TZ:'UTC'}});

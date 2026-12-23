@@ -35,7 +35,8 @@ struct Mock{
  void fillScreen(int){}
 }settings,Serial,display;
 void drawGreeting(){} void markLightRead(){lightUnread=false;} void drawGalleryHeart(){}
-void drawControls(){} void blankPad(){} void padButton(int,int,int,const char*){}
+void drawControls(){} void blankPad(){} String badge;
+void padButton(int,int,int,const char* label){badge=label;}
 void showNetworkName(){showingNetwork=true;}
 void landingScreen(const char*,bool){homeWifiVisible=true;}
 bool isGalleryActive(){return viewingGallery;}
@@ -66,11 +67,19 @@ int main(){
  tap(50,210);assert(asleep);
  tap(280,210);assert(!asleep && viewingHome);
  sharing.offer("12345678-1234-1234-1234-123456789012",tick);
- assert(!sharing.active);
- tap(150,20);assert(sharing.active);
+ assert(sharing.active);
+ refreshSharingBanner();assert(badge=="En vivo - Parar");
  tap(150,20);assert(!sharing.active && sharing.id.isEmpty());
+ sharing.offer("12345678-1234-1234-1234-123456789012",tick);
+ assert(!sharing.active);
  sharing.offer("12345678-1234-1234-1234-123456789013",tick);
- tap(150,20);assert(!sharing.expire(tick+299999));assert(sharing.expire(tick+300000));
+ assert(sharing.active);
+ tap(260,210);refreshSharingBanner();assert(badge=="En vivo");
+ tap(95,20);assert(!sharing.active && !drawing && !viewingHome);
+ tap(300,227);assert(viewingHome);
+ sharing.offer("12345678-1234-1234-1234-123456789014",tick);
+ assert(sharing.active && !sharing.expire(tick+299999));assert(sharing.expire(tick+300000));
+ assert(!sharing.active);
  assert(pixel332(255,0,0)==224 && pixel332(0,255,0)==28 && pixel332(0,0,255)==3);
  tap(160,215);assert(viewingGallery);
  handleGesture(160,100,-60,0);assert(galleryIndex==1);

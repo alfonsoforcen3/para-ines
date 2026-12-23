@@ -58,7 +58,7 @@ constexpr uint32_t GalleryMagic = 0x50494731; // "PIG1"
 constexpr uint32_t GalleryIntervalMs = 12000;
 constexpr int MaxGalleryBytes = 524288;
 constexpr uint32_t PollInterval = 5000;
-constexpr char FirmwareVersion[] = "para-ines/2026-12-23.2";
+constexpr char FirmwareVersion[] = "para-ines/2026-12-23.3";
 constexpr uint32_t FirmwarePollInterval = 60000;
 
 class Display : public lgfx::LGFX_Device {
@@ -777,13 +777,7 @@ void landingScreen(const char *detail, bool showTitle, bool envelope, bool home)
       display.drawString(detail, Width / 2, 136);
     }
     drawHomeButtons();
-    if (home && !sharing.id.isEmpty()) {
-      display.fillRoundRect(48, 4, 224, 32, 7, 0x780f);
-      display.setTextDatum(middle_center);
-      display.setTextColor(0xffff);
-      display.setFont(&fonts::Font2);
-      display.drawString(sharing.active ? "Dejar de compartir" : "Compartir pantalla (5 min)", 160, 20);
-    }
+
   }
 }
 
@@ -1119,6 +1113,19 @@ void updateIdleHome() {
   paintSlide("idle-home");
 }
 
+void refreshSharingBanner() {
+  if (drawing || showingNetwork) return;
+  if (sharing.active) {
+    if (asleep || screenOff) return;
+    if (homeWifiVisible) padButton(80, 5, 160, "En vivo - Parar");
+    else padButton(74, 5, 56, "En vivo");
+  } else if (currentEtag.isEmpty() && !viewingGallery && !greetingKind) {
+    landingScreen("Esperando tu mensaje", true);
+  } else {
+    paintSlide("support-end");
+  }
+}
+
 void handleGesture(int x, int y, int dx, int dy) {
   lastInteraction = millis();
   if (asleep) {
@@ -1132,11 +1139,10 @@ void handleGesture(int x, int y, int dx, int dy) {
   }
   const bool onHomeMenu = !greetingKind && !viewingGallery && (viewingHome || currentEtag.isEmpty());
   const bool tap = abs(dx) <= 25 && abs(dy) <= 25;
-  if (onHomeMenu && homeWifiVisible && tap && !showingNetwork && !sharing.id.isEmpty() &&
-      x >= 48 && x < 272 && y <= 38) {
-    if (sharing.active) sharing.stop();
-    else sharing.active = true;
-    landingScreen("", true);
+  if (tap && sharing.active && !showingNetwork && y < 42 &&
+      (homeWifiVisible ? (x >= 80 && x < 240) : (x >= 74 && x < 130))) {
+    sharing.stop();
+    refreshSharingBanner();
     nextCapture = 0;
     return;
   }
@@ -1324,6 +1330,11 @@ void serviceDisplay() {
   if (lastTouchScan) maxScanGap = max(maxScanGap, now - lastTouchScan);
   lastTouchScan = now;
   readTouch();
+  static uint32_t lastBadge = 0;
+  if (sharing.expire(now) || (sharing.active && now - lastBadge >= 250)) {
+    lastBadge = now;
+    refreshSharingBanner();
+  }
   if (drawing) { updateTrafficLight(); return; }
   updateScreenTime();
   updateIdleHome();
@@ -1659,13 +1670,7 @@ void syncGallery() {
   }
 }
 
-void refreshSharingBanner() {
-  if (!drawing && !asleep && !greetingKind && homeWifiVisible && !showingNetwork)
-    landingScreen("", true);
-}
-
 void shareScreen() {
-  if (sharing.expire(millis())) refreshSharingBanner();
   if ((!sharing.active && sharing.stopped.isEmpty()) || drawing || showingNetwork ||
       (nextCapture && int32_t(millis() - nextCapture) < 0)) return;
   nextCapture = millis() + 2000;
@@ -1684,6 +1689,7 @@ void shareScreen() {
   uint8_t *data = (uint8_t *)calloc(size, 1);
   if (!data) return;
   if (capture) {
+    refreshSharingBanner();
     uint8_t row[Width * 3];
     for (int y = 0; y < Height; y += 2) {
       display.readRectRGB(0, y, Width, 1, row);
@@ -1720,6 +1726,7 @@ void pollFrame() {
     const String offer = http.header("X-Share");
     if (offer != sharing.id && (offer.isEmpty() || offer != sharing.stopped)) {
       sharing.offer(offer, millis());
+      nextCapture = 0;
       sharing.stopped = "";
       refreshSharingBanner();
     }

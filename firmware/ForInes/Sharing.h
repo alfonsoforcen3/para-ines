@@ -1,5 +1,5 @@
 #pragma once
-// Session-specific consent. Never resume sharing after a restart.
+// Only a fresh dashboard session can restart a locally stopped view.
 struct Sharing {
   String id;
   uint32_t since = 0;
@@ -11,9 +11,10 @@ struct Sharing {
     active = false;
   }
   void offer(const String &value, uint32_t now) {
-    if (id == value) return;
+    if (id == value || (!value.isEmpty() && value == stopped)) return;
     stop();
     if (value.length() != 36) return;
+    active = true;
     id = value;
     since = now;
   }

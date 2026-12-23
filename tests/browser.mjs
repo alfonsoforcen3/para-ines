@@ -39,8 +39,9 @@ try{
  await page.click('#drawing-panel summary');
  await page.waitForSelector('#activity button');
  console.log('Mobile inbox, history, download and activity passed');
+ assert.equal(await page.textContent('#watch'),'View live screen');
  await page.click('#watch');
- await page.waitForFunction(()=>document.querySelector('#screen-info').textContent.includes('Compartir'));
+ await page.waitForFunction(()=>document.querySelector('#screen-info').textContent.includes('Connecting to Clawdy'));
  const id=(await board('frame')).headers.get('X-Share');
  assert.ok(id);
  await board('screen','POST',Buffer.alloc(19200,224),{'X-Screen':'home','X-Share':id});
