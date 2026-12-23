@@ -4,7 +4,7 @@ Install Node 24+, a C++17 compiler, then run `npm ci` and `npx playwright instal
 
 - relay.test.mjs exercises the real worker with an in-memory R2 substitute. Coverage includes role separation, frame formats and revisions, receipt deduplication, drawing history, clocks, gallery validation, profiles, lamps, countdown, push encryption, screen privacy and update integrity.
 - alerts.test.mjs checks alert text and click destinations without a live push subscription.
-- board.test.mjs compiles the actual sketch functions for time, gestures, lights and idle behavior against hardware.cpp and Sharing.h. Extend the stub for new peripherals. No physical LCD, SPI, NVS, Wi-Fi or bootloader is emulated.
+- board.test.mjs compiles the actual sketch functions for time, gestures, lights and idle behavior against hardware.cpp and Sharing.h. Extend the stub for new peripherals. strips.cpp verifies all 76,800 panel pixels, short writes and interruption on touch or private content. No physical LCD, SPI, NVS, Wi-Fi or bootloader is emulated.
 - browser.mjs drives WebKit against loopback only. Checks use generated media, the bundled dashboard, the worker and synthetic device traffic. Run the full suite before pushing or publishing. Never load production credentials into these tests.
 
 ## Physical acceptance after an update
