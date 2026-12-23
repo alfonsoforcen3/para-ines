@@ -29,8 +29,10 @@ export async function screen(request,bucket,readBody) {
   const state = request.method === 'PUT' ? 'stopped' : request.headers.get('X-Screen');
   if (state === 'stopped') return empty(await save(bucket,old,'',{}) ? 204 : 409);
   if (!['off','home','envelope','message','grid','photo','greeting'].includes(state)) return empty(400);
-  const data = await readBody(request,19200);
-  if (data?.length !== (state === 'off' ? 1 : 19200)) return empty(400);
+  // Legacy RGB332 and native little-endian RGB565. Only commit complete frames.
+  const data = await readBody(request,320*240*2);
+  if (state === 'off' ? data?.length !== 1 : ![19200,153600].includes(data?.length)) return empty(400);
+  if (request.headers.has('Content-Length') && Number(request.headers.get('Content-Length')) !== data.length) return empty(400);
   return empty(await save(bucket,old,data,{...m,time:String(Date.now()),state}) ? 204 : 409);
 }
 

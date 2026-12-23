@@ -50,9 +50,10 @@ async function setupPush() {
 const updateSupport=(()=>{
   const panel=document.getElementById('support'), btn=document.getElementById('watch');
   const canvas=document.getElementById('mirror'), info=document.getElementById('screen-info');
-  const ctx=canvas.getContext('2d'), image=ctx.createImageData(160,120);
+  const ctx=canvas.getContext('2d');
+  let image=ctx.createImageData(320,240);
   let active, timer, lastState='';
-  const clear=()=>{canvas.hidden=true;ctx.clearRect(0,0,160,120)};
+  const clear=()=>{canvas.hidden=true;ctx.clearRect(0,0,canvas.width,canvas.height)};
   function finish(text){
     clearTimeout(timer);
     clear();
@@ -80,14 +81,33 @@ const updateSupport=(()=>{
       }else{
         const pixels=new Uint8Array(await r.arrayBuffer());
         if(active!==session) return;
-        if(pixels.length!==19200) throw Error();
-        for(let i=0;i<pixels.length;i++){
-          const v=pixels[i];
-          image.data.set([(v>>5)*255/7,((v>>2)&7)*255/7,(v&3)*85,255],i*4);
+        const native=pixels.length===320*240*2;
+        if(!native && pixels.length!==160*120) throw Error();
+        const width=native?320:160;
+        if(canvas.width!==width){
+          canvas.width=width;
+          canvas.height=width*3/4;
+          image=ctx.createImageData(width,canvas.height);
+        }
+        const rgba=image.data;
+        for(let i=0,j=0;i<pixels.length;j+=4){
+          if(native){
+            const v=pixels[i] | (pixels[i+1]<<8);
+            i+=2;
+            rgba[j]=(v>>11)*255/31;
+            rgba[j+1]=((v>>5)&63)*255/63;
+            rgba[j+2]=(v&31)*255/31;
+          }else{
+            const v=pixels[i++];
+            rgba[j]=(v>>5)*255/7;
+            rgba[j+1]=((v>>2)&7)*255/7;
+            rgba[j+2]=(v&3)*85;
+          }
+          rgba[j+3]=255;
         }
         ctx.putImageData(image,0,0);
         canvas.hidden=false;
-        info.textContent='Shared screen · '+state+' · '+new Date(time).toLocaleTimeString();
+        info.textContent=canvas.width+' × '+canvas.height+' · '+state+' · '+new Date(time).toLocaleTimeString();
       }
     }catch{
       if(active!==session)return;

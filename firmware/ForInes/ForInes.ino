@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <memory>
 #include <HTTPClient.h>
 #include "NetworkWait.h"
 #include "Sharing.h"
@@ -58,7 +59,7 @@ constexpr uint32_t GalleryMagic = 0x50494731; // "PIG1"
 constexpr uint32_t GalleryIntervalMs = 12000;
 constexpr int MaxGalleryBytes = 524288;
 constexpr uint32_t PollInterval = 5000;
-constexpr char FirmwareVersion[] = "para-ines/2026-12-23.3";
+constexpr char FirmwareVersion[] = "para-ines/2026-12-23.4";
 constexpr uint32_t FirmwarePollInterval = 60000;
 
 class Display : public lgfx::LGFX_Device {
@@ -840,7 +841,9 @@ void playChime() {
     delay(25);
   }
   dacWrite(Speaker, 128);
+#if defined(FOR_INES_TEST_GESTURES)
   Serial.println("CHIME DAC26");
+#endif
 }
 
 bool validFrameSize(int size) {
@@ -1092,7 +1095,9 @@ void updateScreenTime() {
   if (sleep != asleep) {
     asleep = sleep;
     digitalWrite(Backlight, asleep ? LOW : HIGH);
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.println(asleep ? "BACKLIGHT off" : "BACKLIGHT on");
+#endif
   }
   if (greetingChanged) {
     if (greetingKind) drawGreeting();
@@ -1507,7 +1512,9 @@ void pollFirmware() {
     return;
   }
   landingScreen("Actualizando...", true, false, false);
+#if defined(FOR_INES_TEST_GESTURES)
   Serial.println("UPDATE downloading " + version);
+#endif
   const size_t received = Update.writeStream(*http.getStreamPtr());
   if (received != static_cast<size_t>(size) || Update.hasError()) {
     Update.abort();
@@ -1523,7 +1530,9 @@ void pollFirmware() {
     paintSlide("update-failed");
     return;
   }
+#if defined(FOR_INES_TEST_GESTURES)
   Serial.println("UPDATE installed " + version);
+#endif
   http.end();
   delay(250);
   ESP.restart();
@@ -1544,7 +1553,9 @@ bool commitFrame(const String &etag, int received) {
   }
   if (!valid || !LittleFS.rename(StagedFile, CurrentFile)) {
     LittleFS.remove(StagedFile);
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.println("FRAME staging failed");
+#endif
     return false;
   }
   return drawSavedFrame(etag != currentEtag);
@@ -1601,7 +1612,9 @@ bool installGallery() {
   LittleFS.remove(GalleryStagedFile);
   if (expected < 24 || expected > 320000 ||
       LittleFS.totalBytes() - LittleFS.usedBytes() < expected + 16384) {
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.println("GALLERY insufficient storage");
+#endif
     return false;
   }
   auto out = LittleFS.open(GalleryStagedFile, "w");
@@ -1657,7 +1670,9 @@ void syncGallery() {
   nextGallerySync = millis() + 30000;
   if (galleryHash != galleryWanted && !installGallery()) {
     LittleFS.remove(GalleryStagedFile);
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.println("GALLERY retry");
+#endif
     return;
   }
   NetworkClientSecure client;
@@ -1666,16 +1681,47 @@ void syncGallery() {
   http.addHeader("X-Gallery", galleryHash);
   if (sendBody(http, String("")) == 204) {
     galleryConfirmed = galleryHash;
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.println("GALLERY confirmed");
+#endif
   }
 }
+
+// ESP32 has no spare full framebuffer. Read strips on the display core,
+// servicing touch between TLS writes. Never complete a private or partial view.
+class ScreenUpload : public HTTPClient {
+public:
+  int sendPanel() {
+    constexpr int Rows = 16;
+    static_assert(Height % Rows == 0 && sizeof(lgfx::rgb565_t) == 2);
+    addHeader("Content-Length", "153600");
+    bool ok;
+    networkWait.run([&] { ok = connect() && sendHeader("POST"); }, serviceDuringNetwork);
+    if (!ok) return -1;
+    std::unique_ptr<lgfx::rgb565_t[]> pixels(new (std::nothrow) lgfx::rgb565_t[Width * Rows]);
+    if (!pixels) return -1;
+    for (int y = 0; y < Height; y += Rows) {
+      if (!sharing.active || drawing || showingNetwork || asleep || screenOff || touchDown) return -1;
+      if (!y) refreshSharingBanner();
+      display.readRect(0, y, Width, Rows, pixels.get());
+      networkWait.run([&] {
+        constexpr size_t bytes = Width * Rows * 2;
+        ok = _client->write(reinterpret_cast<uint8_t *>(pixels.get()), bytes) == bytes;
+      }, serviceDuringNetwork);
+      if (!ok) return -1;
+    }
+    int result;
+    networkWait.run([&] { result = handleHeaderResponse(); }, serviceDuringNetwork);
+    return result;
+  }
+};
 
 void shareScreen() {
   if ((!sharing.active && sharing.stopped.isEmpty()) || drawing || showingNetwork ||
       (nextCapture && int32_t(millis() - nextCapture) < 0)) return;
   nextCapture = millis() + 2000;
   NetworkClientSecure client;
-  HTTPClient http;
+  ScreenUpload http;
   if (!connectRequest(http, client, "/api/screen")) return;
   const String stop = sharing.stopped;
   const String session = stop.isEmpty() ? sharing.id : stop;
@@ -1685,21 +1731,12 @@ void shareScreen() {
     homeWifiVisible ? "home" : revealed ? "message" : "envelope";
   http.addHeader("X-Screen", state);
   const bool capture = stop.isEmpty() && !asleep && !screenOff;
-  const size_t size = capture ? Width * Height / 4 : 1;
-  uint8_t *data = (uint8_t *)calloc(size, 1);
-  if (!data) return;
-  if (capture) {
-    refreshSharingBanner();
-    uint8_t row[Width * 3];
-    for (int y = 0; y < Height; y += 2) {
-      display.readRectRGB(0, y, Width, 1, row);
-      for (int x = 0; x < Width; x += 2)
-        data[y / 2 * 160 + x / 2] = pixel332(row[x*3],row[x*3+1],row[x*3+2]);
-    }
-  }
   int result;
-  networkWait.run([&] { result = http.POST(data, size); }, serviceDuringNetwork);
-  free(data);
+  if (capture) result = http.sendPanel();
+  else {
+    uint8_t empty = 0;
+    networkWait.run([&] { result = http.POST(&empty, 1); }, serviceDuringNetwork);
+  }
   if (!stop.isEmpty() && sharing.stopped == stop && (result == 204 || result == 409)) sharing.stopped = "";
   if (result == 409 && sharing.id == session) {
     sharing.stop();
@@ -1743,7 +1780,9 @@ void pollFrame() {
   }
   if (result == 204 || result == 304) return;
   if (drawing || result != 200 || !validFrameSize(http.getSize())) {
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.printf("GET HTTP %d, length %d\n", result, http.getSize());
+#endif
     return;
   }
   const String etag = http.header("ETag");
@@ -1758,7 +1797,9 @@ void pollFrame() {
   // A truncated album can itself be a valid one-photo frame.
   if (received != expected) {
     LittleFS.remove(StagedFile);
+#if defined(FOR_INES_TEST_GESTURES)
     Serial.println("FRAME staging incomplete");
+#endif
     return;
   }
   if (!drawing) pendingAck = commitFrame(etag, received);

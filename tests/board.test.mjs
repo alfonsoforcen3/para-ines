@@ -19,3 +19,14 @@ test('Firmware gestures, sleep, greetings, LEDs and sharing with stubbed hardwar
  execFileSync(join(dir,'board'),[],{env:{...process.env,TZ:'UTC'}});
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
+
+test('Actual strip uploader preserves every RGB565 pixel and aborts on touch or private content',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'clawdy-strips-'));
+ try{
+   const uploader=source.slice(source.indexOf('class ScreenUpload'),source.indexOf('void shareScreen()'));
+   const src=readFileSync('tests/strips.cpp','utf8').replace('// INSERT UPLOADER',uploader);
+   writeFileSync(join(dir,'strips.cpp'),src);
+   execFileSync(process.env.CXX || 'c++',['-std=c++17',join(dir,'strips.cpp'),'-o',join(dir,'strips')]);
+   execFileSync(join(dir,'strips'));
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});

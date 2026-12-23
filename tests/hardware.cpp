@@ -80,7 +80,6 @@ int main(){
  sharing.offer("12345678-1234-1234-1234-123456789014",tick);
  assert(sharing.active && !sharing.expire(tick+299999));assert(sharing.expire(tick+300000));
  assert(!sharing.active);
- assert(pixel332(255,0,0)==224 && pixel332(0,255,0)==28 && pixel332(0,0,255)==3);
  tap(160,215);assert(viewingGallery);
  handleGesture(160,100,-60,0);assert(galleryIndex==1);
  tap(284,20);assert(galleryFavs==2);

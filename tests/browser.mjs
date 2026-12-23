@@ -47,6 +47,23 @@ try{
  await board('screen','POST',Buffer.alloc(19200,224),{'X-Screen':'home','X-Share':id});
  await page.waitForSelector('#mirror');
  assert.deepEqual(await page.evaluate(()=>[...document.querySelector('#mirror').getContext('2d').getImageData(0,0,1,1).data]),[255,0,0,255]);
+ // Thin strokes on odd rows and columns used to disappear entirely.
+ const panel=Buffer.alloc(320*240*2);
+ for(let x=0;x<320;x++)panel.writeUInt16LE(0x07e0,2*(320*17+x));
+ for(let y=0;y<240;y++)panel.writeUInt16LE(0x001f,2*(320*y+31));
+ panel.writeUInt16LE(0xf800,panel.length-2);
+ await board('screen','POST',panel,{'X-Screen':'envelope','X-Share':id});
+ await page.waitForFunction(()=>document.querySelector('#screen-info').textContent.includes('320 × 240'));
+ assert.ok(await page.evaluate(()=>{
+   const rgba=document.querySelector('#mirror').getContext('2d').getImageData(0,0,320,240).data;
+   for(let y=0;y<240;y++)for(let x=0;x<320;x++){
+     const i=4*(320*y+x);
+     if(rgba[i]!==((x===319 && y===239)?255:0) ||
+        rgba[i+1]!==((y===17 && x!==31)?255:0) ||
+        rgba[i+2]!==((x===31)?255:0) || rgba[i+3]!==255)return false;
+   }
+   return true;
+ }));
  await page.click('#watch');
  await page.waitForSelector('#mirror',{state:'hidden'});
  console.log('Share, render real pixel format and close passed');

@@ -146,3 +146,16 @@ if(process.env.IMAGE)test('Release image accepted, download intact, conditional 
  data[500]^=1;
  await code(call('firmware','PUT',data),400);
 });
+
+test('Native panel bytes survive relay and a partial upload cannot replace them',async()=>{
+ const {call,board}=fixture();
+ const {id}=await (await call('view','PUT')).json();
+ const headers={'X-Share':id,'X-Screen':'envelope'};
+ const panel=Buffer.alloc(153600,0x5a);
+ await code(board('screen','POST',panel,headers));
+ for(const n of [1,153599,153601,19200]){
+   await code(board('screen','POST',Buffer.alloc(n),{...headers,'Content-Length':'153600'}),400);
+ }
+ const r=await call('view','GET',undefined,headers);
+ assert.deepEqual(Buffer.from(await r.arrayBuffer()),panel);
+});

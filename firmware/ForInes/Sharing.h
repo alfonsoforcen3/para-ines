@@ -24,6 +24,3 @@ struct Sharing {
     return true;
   }
 };
-inline uint8_t pixel332(uint8_t r, uint8_t g, uint8_t b) {
-  return (r & 224) | ((g >> 3) & 28) | (b >> 6);
-}
