@@ -5,6 +5,7 @@
 #include "Sharing.h"
 #include "Inbox.h"
 #include "Reunion.h"
+#include "Gift.h"
 Sharing sharing;
 uint32_t nextCapture = 0;
 
@@ -61,7 +62,7 @@ constexpr uint32_t GalleryMagic = 0x50494731; // "PIG1"
 constexpr uint32_t GalleryIntervalMs = 12000;
 constexpr int MaxGalleryBytes = 524288;
 constexpr uint32_t PollInterval = 5000;
-constexpr char FirmwareVersion[] = "para-ines/2026-12-23.7";
+constexpr char FirmwareVersion[] = "para-ines/2026-12-24.1";
 constexpr uint32_t FirmwarePollInterval = 60000;
 
 class Display : public lgfx::LGFX_Device {
@@ -985,6 +986,60 @@ void drawControls() {
   drawScreenOffButton();
 }
 
+void drawChristmasGift() {
+  homeWifiVisible = showingNetwork = false;
+  constexpr uint16_t Pine=0x01c5, Holly=0x02ea, Red=0xc0e5, Ruby=0x8004;
+  constexpr uint16_t Gold=0xfe68, Light=0xff76, Cream=0xffbc, Shadow=0xaa62;
+  display.fillScreen(Pine);
+  for(int row=0;row<10;row++) for(int x=12+(row%2)*14;x<320;x+=30) {
+    int y=12+row*24;
+    display.drawFastHLine(x-3,y,7,Holly);
+    display.drawFastVLine(x,y-3,7,Holly);
+    if ((x/30+row)%3==0) display.drawPixel(x,y,Light);
+  }
+  display.fillRect(80,0,27,240,Ruby);
+  display.fillRect(81,0,23,240,Red);
+  display.drawFastVLine(83,0,240,Gold);
+  display.drawFastVLine(101,0,240,Gold);
+  display.fillRect(0,53,320,27,Ruby);
+  display.fillRect(0,54,320,23,Red);
+  display.drawFastHLine(0,56,320,Gold);
+  display.drawFastHLine(0,74,320,Gold);
+  // Satin loops, folded tails and a knotted cord threaded through the tag.
+  for(int side : {-1,1}) {
+    int a=92+side*36, b=92+side*25;
+    display.fillTriangle(92,62,a,111,b,105,Gold);
+    display.fillTriangle(92,62,b,105,b-side*12,114,Shadow);
+    display.fillTriangle(92,56,a,29,a,72,Shadow);
+    display.fillTriangle(92,67,a,29,a,64,Gold);
+    display.fillCircle(a,47,18,Gold);
+    display.fillCircle(a,48,12,Shadow);
+    display.fillTriangle(92,64,a,53,a,65,Light);
+    display.fillTriangle(92,60,a,38,a,53,Shadow);
+  }
+  display.drawLine(92,66,139,98,Light);
+  display.drawLine(93,66,140,98,Light);
+  display.fillRoundRect(126,81,153,42,6,0x0103);
+  display.fillRoundRect(124,78,153,42,6,Cream);
+  display.fillCircle(136,99,5,Shadow);
+  display.fillCircle(136,99,3,Pine);
+  display.drawLine(92,66,136,99,Gold);
+  display.fillRoundRect(79,52,27,25,7,Shadow);
+  display.fillRoundRect(80,51,24,22,7,Gold);
+  display.drawFastHLine(86,54,12,Light);
+  display.setTextDatum(middle_center);
+  display.setTextSize(1);
+  display.setFont(&fonts::lgfxJapanMinchoP_24);
+  display.setTextColor(Ruby);
+  display.drawString("Para Inés",207,98);
+  display.fillRoundRect(48,128,224,28,10,Pine);
+  display.setTextColor(Cream);
+  display.setFont(&fonts::FreeSans9pt7b);
+  display.drawString("Toca para abrir tu regalo",160,142);
+  if (hasActiveReunion()) drawReunionBanner();
+  drawScreenOffButton();
+}
+
 bool paintSlide(const char *reason) {
   if (drawing) return true;
   renderedDay = localDay();
@@ -1005,8 +1060,11 @@ bool paintSlide(const char *reason) {
     return true;
   }
   if (!revealed) {
-    landingScreen("Toca para abrir", !(options & TitleFlag), true);
-    if ((options & TitleFlag) && !paintEnvelopeTitle()) return false;
+    if (christmasGift(currentEtag, revealed)) drawChristmasGift();
+    else {
+      landingScreen("Toca para abrir", !(options & TitleFlag), true);
+      if ((options & TitleFlag) && !paintEnvelopeTitle()) return false;
+    }
     messageNavigation();
 #if defined(FOR_INES_TEST_GESTURES)
     Serial.printf("ENVELOPE %s\n", currentEtag.c_str());

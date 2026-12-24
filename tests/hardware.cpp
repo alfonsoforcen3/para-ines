@@ -14,6 +14,7 @@ struct String:std::string{
 #include "Sharing.h"
 Sharing sharing;
 #include "Inbox.h"
+#include "Gift.h"
 Inbox inbox;
 bool remoteGreeting=false,remotePreview=false,remoteInput=false;
 uint32_t viewGeneration=1;
@@ -73,6 +74,11 @@ bool paintSlide(const char*why){lastPaint=why;homeWifiVisible=viewingHome;return
 void at(int day,int h,int m){simulated=(20000LL+day)*86400+h*3600+m*60;updateScreenTime();}
 void tap(int x,int y){handleGesture(x,y,0,0);}
 int main(){
+ const String noel="\"8e4f6f3f-8167-405e-a98c-a58149877fbf\"";
+ assert(christmasGift(noel,false));
+ assert(!christmasGift(noel,true));
+ assert(!christmasGift(currentEtag,false));
+
  at(0,21,0);assert(greetingKind==2);
  tap(100,100);assert(!greetingKind);
  at(1,0,0);assert(!greetingKind);
