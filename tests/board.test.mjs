@@ -40,3 +40,14 @@ test('Mountain countdown switches to Turkey at 09:00 Madrid with no redraw or ne
    execFileSync(join(dir,'clock'));
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
+
+test('Reply pad undoes pen strokes and saves exactly the remaining pixels',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'clawdy-pad-'));
+ try{
+   const src=readFileSync('tests/pad.cpp','utf8').replace('// INSERT PAD',
+     ['blankPad','openPad','undoPad','inkLine','padAction','readTouch'].map(body).join('\n'));
+   writeFileSync(join(dir,'pad.cpp'),src);
+   execFileSync(process.env.CXX || 'c++',['-std=c++17','-Ifirmware/ForInes',join(dir,'pad.cpp'),'-o',join(dir,'pad')]);
+   execFileSync(join(dir,'pad'));
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});

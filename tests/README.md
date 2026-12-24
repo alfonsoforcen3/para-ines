@@ -18,3 +18,5 @@ Install Node 24+, a C++17 compiler, then run `npm ci` and `npx playwright instal
 ## History and controls
 
 The host harness compiles browseMessage and applyRemote from the sketch. Check the latest sealed message after browsing old notes, albums, low storage, interrupted transfers and wraparound. The local relay tests simulate 27 deliveries, check the archive cap and verify stale view, unauthorized, duplicate, and expired gestures. WebKit sends a scaled pointer drag on a mobile viewport and verifies the board command and its acknowledgement. For physical verification use navigation only, return to the initial view and verify receipts have not changed.
+
+The reply pad test runs the firmware touch handlers with a simulated display and filesystem. It checks intersecting strokes, single dots, drawing across the toolbar, undo after clearing, bounded history, low memory, retries and the final saved bitmap.

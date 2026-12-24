@@ -6,6 +6,7 @@
 #include "Inbox.h"
 #include "Reunion.h"
 #include "Gift.h"
+#include "StrokeUndo.h"
 Sharing sharing;
 uint32_t nextCapture = 0;
 
@@ -62,7 +63,7 @@ constexpr uint32_t GalleryMagic = 0x50494731; // "PIG1"
 constexpr uint32_t GalleryIntervalMs = 12000;
 constexpr int MaxGalleryBytes = 524288;
 constexpr uint32_t PollInterval = 5000;
-constexpr char FirmwareVersion[] = "para-ines/2026-12-24.1";
+constexpr char FirmwareVersion[] = "para-ines/2026-12-24.2";
 constexpr uint32_t FirmwarePollInterval = 60000;
 
 class Display : public lgfx::LGFX_Device {
@@ -527,6 +528,7 @@ constexpr char ReplyFile[] = "/reply.bin";
 constexpr int PadHeight = 192;
 uint8_t ink[8 + Width * PadHeight / 8];
 bool drawing = false, queued = false, hasInk = false;
+StrokeUndo strokeUndo;
 
 void padButton(int x, int y, int w, const char *label) {
   display.fillRoundRect(x, y, w, 34, 8, 0x590b);
@@ -547,6 +549,31 @@ void blankPad() {
   display.fillRect(0, 0, Width, PadHeight, 0xffff);
 }
 
+void openPad() {
+  drawing = true;
+  strokeUndo.begin(ESP.getFreeHeap() > 100000);
+  display.fillScreen(0x2104);
+  blankPad();
+  padButton(4, 199, 70, "Volver");
+  padButton(79, 199, 84, "Deshacer");
+  padButton(168, 199, 70, "Borrar");
+  padButton(243, 199, 73, "Enviar");
+}
+
+void undoPad() {
+  if (!strokeUndo.restore(ink + 8, hasInk)) return;
+  lgfx::rgb565_t row[Width];
+  display.startWrite();
+  for (int y = 0; y < PadHeight; ++y) {
+    for (int x = 0; x < Width; ++x) {
+      const bool black = ink[8 + y * (Width / 8) + x / 8] & (128 >> (x % 8));
+      row[x] = black ? 0x2104 : 0xffff;
+    }
+    display.pushImage(0, y, Width, 1, row);
+  }
+  display.endWrite();
+}
+
 void inkLine(int x, int y, int toX, int toY) {
   int steps = max(abs(x - toX), abs(y - toY));
   for (int i = 0; i <= steps; i++) {
@@ -562,20 +589,28 @@ void inkLine(int x, int y, int toX, int toY) {
 
 void padAction(int x, int y) {
   if (y < PadHeight || abs(x - lastX) > 28 || abs(y - lastY) > 28) return;
-  if (x >= 105 && x < 215) { blankPad(); return; }
-  if (x >= 215) {
+  if (x >= 77 && x < 166) { undoPad(); return; }
+  if (x >= 166 && x < 241) {
+    if (hasInk) {
+      strokeUndo.save(ink + 8, hasInk);
+      blankPad();
+    }
+    return;
+  }
+  if (x >= 241) {
     if (!hasInk) return;
     esp_fill_random(ink, 8);
     auto f = LittleFS.open("/reply.tmp", "w");
     bool ok = f && f.write(ink, sizeof(ink)) == sizeof(ink);
     f.close();
     if (!ok || !LittleFS.rename("/reply.tmp", ReplyFile)) {
-      padButton(218, 199, 96, "Reintentar");
+      padButton(243, 199, 73, "Reintentar");
       return;
     }
     queued = true;
     nextPoll = 0;
   }
+  strokeUndo.clear();
   drawing = false;
   if (!currentEtag.isEmpty() || viewingGallery) paintSlide("pad");
   else landingScreen("", true);
@@ -1303,12 +1338,7 @@ void handleGesture(int x, int y, int dx, int dy) {
   if (!onHomeMenu && !greetingKind && (viewingGallery || revealed) &&
       x < 72 && y < 48 && abs(dx) <= 25 && abs(dy) <= 25) {
     if (queued) return;
-    drawing = true;
-    display.fillScreen(0x2104);
-    blankPad();
-    padButton(6, 199, 96, "Volver");
-    padButton(112, 199, 96, "Borrar");
-    padButton(218, 199, 96, "Enviar");
+    openPad();
     return;
   }
   if (!onHomeMenu && abs(dx) <= 25 && abs(dy) <= 25 && x >= 0 && x <= 51 && y >= BackButtonY - 5) {
@@ -1450,6 +1480,7 @@ void readTouch() {
   uint16_t x, y;
   if (display.getTouch(&x, &y) && x < Width && y < Height) {
     if (drawing && y < PadHeight && (!touchDown || startY < PadHeight)) {
+      if (!touchDown) strokeUndo.save(ink + 8, hasInk);
       if (touchDown && lastY < PadHeight) inkLine(lastX, lastY, x, y);
       else inkLine(x, y, x, y);
     }

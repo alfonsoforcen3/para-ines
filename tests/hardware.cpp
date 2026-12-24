@@ -61,7 +61,7 @@ struct Mock{
  void fillScreen(int){}
 }settings,Serial,display;
 void drawGreeting(){} void drawGalleryHeart(){}
-void drawControls(){} void blankPad(){} String badge;
+void drawControls(){} void openPad(){drawing=true;} String badge;
 void padButton(int,int,int,const char* label){badge=label;}
 void showNetworkName(){showingNetwork=true;}
 void landingScreen(const char*,bool){homeWifiVisible=true;}
